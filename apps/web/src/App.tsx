@@ -3,6 +3,7 @@ import { useEffect, useReducer, useState } from 'react';
 import { CompanyCampaignsView } from './company/CompanyCampaignsView.js';
 import { DiscoveryView, initialDiscoverySources } from './discovery/DiscoveryView.js';
 import { previewReducer, type PreviewJobs } from './discovery/preview.js';
+import { ResearchView } from './research/ResearchView.js';
 import { TeamView } from './TeamView.js';
 import { WorkspaceShell, type Theme, type View } from './WorkspaceShell.js';
 import { AdminPanel, AuditLog, Overview } from './WorkspaceViews.js';
@@ -91,6 +92,13 @@ export default function App() {
             dispatch({ type: 'invite', actor: role, fullName, email, role: nextRole })
           }
           onChange={(email, next) => dispatch({ type: 'changeMember', actor: role, email, next })}
+        />
+      )}
+      {view === 'Research & Evidence' && (
+        <ResearchView
+          role={role}
+          quota={workspace.researchQuota}
+          onQuotaChange={(change) => dispatch({ type: 'researchQuota', actor: role, change })}
         />
       )}
       {view === 'Admin Panel' && (

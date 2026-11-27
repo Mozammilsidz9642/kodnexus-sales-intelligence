@@ -2,6 +2,7 @@ import {
   canAssignRole,
   canChangeMember,
   canManageTeam,
+  canWrite,
   teamMemberInviteSchema,
   workspaceSettingsSchema,
   type MemberStatus,
@@ -9,6 +10,7 @@ import {
   type WorkspaceSettings,
 } from '@kodnexus/shared';
 import { applyCompanyChange, initialCompany, type CompanyChange, type CompanyState } from './company/model.js';
+import { applyQuotaChange, initialQuotaPreview, type QuotaChange, type QuotaPreview } from './research/quota-preview.js';
 
 export type Member = {
   fullName: string;
@@ -24,6 +26,7 @@ type AuditEntry = { summary: string; actor: Role | 'System' };
 type Workspace = {
   members: Member[];
   company: CompanyState;
+  researchQuota: QuotaPreview;
   settings: WorkspaceSettings;
   audit: AuditEntry[];
   feedback?: { message: string; error: boolean };
@@ -31,6 +34,7 @@ type Workspace = {
 
 export const initialWorkspace: Workspace = {
   company: initialCompany,
+  researchQuota: initialQuotaPreview,
   members: [
     { fullName: 'Alex Morgan', email: 'alex@example.com', role: 'Founder', status: 'active' },
     { fullName: 'Jordan Lee', email: 'jordan@example.com', role: 'Admin', status: 'active' },
@@ -43,6 +47,7 @@ export const initialWorkspace: Workspace = {
 type WorkspaceAction =
   | { type: 'clearFeedback' }
   | { type: 'company'; actor: Role; change: CompanyChange }
+  | { type: 'researchQuota'; actor: Role; change: QuotaChange }
   | { type: 'saveSettings'; actor: Role; settings: WorkspaceSettings }
   | { type: 'invite'; actor: Role; fullName: string; email: string; role: Role }
   | { type: 'changeMember'; actor: Role; email: string; next: MemberUpdate | null };
@@ -65,6 +70,13 @@ function record(state: Workspace, actor: Role, summary: string): Workspace {
 
 export function workspaceReducer(state: Workspace, action: WorkspaceAction): Workspace {
   if (action.type === 'clearFeedback') return { ...state, feedback: undefined };
+  if (action.type === 'researchQuota') {
+    if (!canWrite(action.actor)) return reject(state, 'This role has read-only access here.');
+    const result = applyQuotaChange(state.researchQuota, action.change);
+    if (result === null) return { ...state, feedback: undefined };
+    if ('error' in result) return reject(state, result.error);
+    return record({ ...state, researchQuota: result.preview }, action.actor, result.event);
+  }
   if (action.type === 'company') {
     const result = applyCompanyChange(state.company, action.actor, action.change);
     if ('error' in result) return reject(state, result.error);
