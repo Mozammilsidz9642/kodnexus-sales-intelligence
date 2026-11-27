@@ -1,5 +1,6 @@
 import type { Role } from '@kodnexus/shared';
 import { useEffect, useReducer, useState } from 'react';
+import { CompanyCampaignsView } from './company/CompanyCampaignsView.js';
 import { TeamView } from './TeamView.js';
 import { WorkspaceShell, type Theme, type View } from './WorkspaceShell.js';
 import { AdminPanel, AuditLog, Overview } from './WorkspaceViews.js';
@@ -51,6 +52,14 @@ export default function App() {
       onThemeChange={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
     >
       {view === 'Overview' && <Overview {...workspace} role={role} onNavigate={navigate} />}
+      {view === 'Company & Campaigns' && (
+        <CompanyCampaignsView
+          company={workspace.company}
+          role={role}
+          onChange={(change) => dispatch({ type: 'company', actor: role, change })}
+          onSectionChange={() => dispatch({ type: 'clearFeedback' })}
+        />
+      )}
       {view === 'Team & RBAC' && (
         <TeamView
           key={role}

@@ -8,6 +8,7 @@ import {
   type Role,
   type WorkspaceSettings,
 } from '@kodnexus/shared';
+import { applyCompanyChange, initialCompany, type CompanyChange, type CompanyState } from './company/model.js';
 
 export type Member = {
   fullName: string;
@@ -22,12 +23,14 @@ type AuditEntry = { summary: string; actor: Role | 'System' };
 
 type Workspace = {
   members: Member[];
+  company: CompanyState;
   settings: WorkspaceSettings;
   audit: AuditEntry[];
   feedback?: { message: string; error: boolean };
 };
 
 export const initialWorkspace: Workspace = {
+  company: initialCompany,
   members: [
     { fullName: 'Alex Morgan', email: 'alex@example.com', role: 'Founder', status: 'active' },
     { fullName: 'Jordan Lee', email: 'jordan@example.com', role: 'Admin', status: 'active' },
@@ -39,6 +42,7 @@ export const initialWorkspace: Workspace = {
 
 type WorkspaceAction =
   | { type: 'clearFeedback' }
+  | { type: 'company'; actor: Role; change: CompanyChange }
   | { type: 'saveSettings'; actor: Role; settings: WorkspaceSettings }
   | { type: 'invite'; actor: Role; fullName: string; email: string; role: Role }
   | { type: 'changeMember'; actor: Role; email: string; next: MemberUpdate | null };
@@ -61,6 +65,11 @@ function record(state: Workspace, actor: Role, summary: string): Workspace {
 
 export function workspaceReducer(state: Workspace, action: WorkspaceAction): Workspace {
   if (action.type === 'clearFeedback') return { ...state, feedback: undefined };
+  if (action.type === 'company') {
+    const result = applyCompanyChange(state.company, action.actor, action.change);
+    if ('error' in result) return reject(state, result.error);
+    return record({ ...state, company: result.company }, action.actor, result.event);
+  }
   if (!canManageTeam(action.actor)) return reject(state, 'This role has read-only access here.');
 
   switch (action.type) {

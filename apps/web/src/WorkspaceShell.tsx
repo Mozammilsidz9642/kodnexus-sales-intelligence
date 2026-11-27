@@ -1,5 +1,6 @@
 import { ROLES, roleSchema, type Role } from '@kodnexus/shared';
 import {
+  Building2,
   ChevronDown,
   LayoutDashboard,
   ListChecks,
@@ -14,6 +15,7 @@ import type { ReactNode } from 'react';
 
 const views = [
   { name: 'Overview', icon: LayoutDashboard },
+  { name: 'Company & Campaigns', icon: Building2 },
   { name: 'Team & RBAC', icon: UsersRound },
   { name: 'Admin Panel', icon: Settings2 },
   { name: 'Audit Log', icon: ListChecks },
