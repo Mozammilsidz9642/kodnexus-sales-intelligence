@@ -1,0 +1,17 @@
+{
+  "name": "kodnexus-sales-intelligence",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Kodnexus AI Sales Intelligence — internal business development, lead discovery, CRM, and outreach platform",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "status": "echo Kodnexus Sales Intelligence monorepo initialized (Phase 0)"
+  }
+}
