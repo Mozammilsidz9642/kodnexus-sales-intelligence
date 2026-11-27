@@ -6,13 +6,15 @@ import {
 import { createDiscoveryRoutes } from './routes/discovery.js';
 import { createFoundationRoutes, type FoundationOptions } from './routes/foundation.js';
 import { health } from './routes/health.js';
+import { createResearchRoutes } from './routes/research.js';
 
 export function createApp(options: FoundationOptions & CompanyIntelligenceOptions = {}) {
   return new Hono()
     .route('/', health)
     .route('/api/v1', createFoundationRoutes(options))
     .route('/api/v1', createCompanyIntelligenceRoutes(options))
-    .route('/api/v1', createDiscoveryRoutes(options.resolveActor));
+    .route('/api/v1', createDiscoveryRoutes(options.resolveActor))
+    .route('/api/v1', createResearchRoutes(options.resolveActor));
 }
 
 export const app = createApp();
