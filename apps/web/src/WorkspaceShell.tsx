@@ -1,6 +1,7 @@
 import { ROLES, roleSchema, type Role } from '@kodnexus/shared';
 import {
   Building2,
+  ClipboardCheck,
   FileSearch,
   ChevronDown,
   LayoutDashboard,
@@ -20,6 +21,7 @@ const views = [
   { name: 'Company & Campaigns', icon: Building2 },
   { name: 'Lead Discovery', icon: ScanSearch },
   { name: 'Research & Evidence', icon: FileSearch },
+  { name: 'CRM & Approvals', icon: ClipboardCheck },
   { name: 'Team & RBAC', icon: UsersRound },
   { name: 'Admin Panel', icon: Settings2 },
   { name: 'Audit Log', icon: ListChecks },

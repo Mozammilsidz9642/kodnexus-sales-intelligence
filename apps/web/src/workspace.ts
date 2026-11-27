@@ -10,6 +10,8 @@ import {
   type WorkspaceSettings,
 } from '@kodnexus/shared';
 import { applyCompanyChange, initialCompany, type CompanyChange, type CompanyState } from './company/model.js';
+import { initialCrmPreview } from './crm/fixtures.js';
+import { applyCrmChange, type CrmChange, type CrmPreview } from './crm/model.js';
 import { applyQuotaChange, initialQuotaPreview, type QuotaChange, type QuotaPreview } from './research/quota-preview.js';
 
 export type Member = {
@@ -26,6 +28,7 @@ type AuditEntry = { summary: string; actor: Role | 'System' };
 type Workspace = {
   members: Member[];
   company: CompanyState;
+  crm: CrmPreview;
   researchQuota: QuotaPreview;
   settings: WorkspaceSettings;
   audit: AuditEntry[];
@@ -34,6 +37,7 @@ type Workspace = {
 
 export const initialWorkspace: Workspace = {
   company: initialCompany,
+  crm: initialCrmPreview,
   researchQuota: initialQuotaPreview,
   members: [
     { fullName: 'Alex Morgan', email: 'alex@example.com', role: 'Founder', status: 'active' },
@@ -47,6 +51,7 @@ export const initialWorkspace: Workspace = {
 type WorkspaceAction =
   | { type: 'clearFeedback' }
   | { type: 'company'; actor: Role; change: CompanyChange }
+  | { type: 'crm'; actor: Role; change: CrmChange; at: string }
   | { type: 'researchQuota'; actor: Role; change: QuotaChange }
   | { type: 'saveSettings'; actor: Role; settings: WorkspaceSettings }
   | { type: 'invite'; actor: Role; fullName: string; email: string; role: Role }
@@ -70,6 +75,13 @@ function record(state: Workspace, actor: Role, summary: string): Workspace {
 
 export function workspaceReducer(state: Workspace, action: WorkspaceAction): Workspace {
   if (action.type === 'clearFeedback') return { ...state, feedback: undefined };
+  if (action.type === 'crm') {
+    const result = applyCrmChange(state.crm, action.actor, action.change, action.at);
+    if (!result) return state;
+    if ('error' in result) return reject(state, result.error);
+    const next = { ...state, crm: result.crm, feedback: undefined };
+    return result.audit ? record(next, action.actor, result.summary) : next;
+  }
   if (action.type === 'researchQuota') {
     if (!canWrite(action.actor)) return reject(state, 'This role has read-only access here.');
     const result = applyQuotaChange(state.researchQuota, action.change);

@@ -1,6 +1,7 @@
 import { canWrite, type Role } from '@kodnexus/shared';
 import { useEffect, useReducer, useState } from 'react';
 import { CompanyCampaignsView } from './company/CompanyCampaignsView.js';
+import { CrmView } from './crm/CrmView.js';
 import { DiscoveryView, initialDiscoverySources } from './discovery/DiscoveryView.js';
 import { previewReducer, type PreviewJobs } from './discovery/preview.js';
 import { ResearchView } from './research/ResearchView.js';
@@ -99,6 +100,15 @@ export default function App() {
           role={role}
           quota={workspace.researchQuota}
           onQuotaChange={(change) => dispatch({ type: 'researchQuota', actor: role, change })}
+        />
+      )}
+      {view === 'CRM & Approvals' && (
+        <CrmView
+          crm={workspace.crm}
+          role={role}
+          onChange={(change) =>
+            dispatch({ type: 'crm', actor: role, change, at: new Date().toISOString() })
+          }
         />
       )}
       {view === 'Admin Panel' && (

@@ -502,6 +502,60 @@ td strong { font-size: .94rem; font-weight: 650; white-space: nowrap; }
 .research-quota-outcome > svg { flex: none; }
 .research-quota-outcome[data-paused="true"] { background: var(--danger-bg); color: var(--danger-ink); }
 
+.crm-preview-note { margin-bottom: 16px; color: var(--muted); font-size: .875rem; }
+.crm-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, .9fr) minmax(0, 2.5fr);
+  align-items: start;
+  gap: 16px;
+}
+.crm-layout .panel-heading h2 { @apply flex items-center gap-2; }
+.crm-filter, .crm-lead-controls label { @apply grid gap-1; font-size: .875rem; font-weight: 650; }
+.crm-filter { padding: 14px 18px 4px; }
+.crm-filter select, .crm-lead-controls select { min-width: 0; width: 100%; }
+.crm-lead-detail { @apply grid gap-4; min-width: 0; }
+.crm-lead-controls { @apply flex flex-wrap items-end gap-4; padding: 14px 20px 18px; }
+.crm-lead-controls > label { flex: 1 1 180px; min-width: 0; }
+.crm-assignment { @apply flex flex-wrap items-center gap-3; flex: 1 1 190px; }
+.crm-assignment strong, .crm-assignment p { font-size: .875rem; }
+.crm-assignment p { color: var(--muted); }
+.crm-approval-steps { padding: 0 20px; }
+.crm-approval-step {
+  @apply flex flex-wrap items-center justify-between gap-2;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+}
+.crm-approval-step h3 { @apply flex items-center gap-2; font-size: .92rem; font-weight: 650; }
+.crm-approval-step p, .crm-draft-note { color: var(--muted); font-size: .875rem; }
+.crm-approval-step:last-child { border-bottom: 0; }
+.crm-reapproval {
+  margin: 0 20px 12px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  font-size: .875rem;
+  font-weight: 650;
+}
+.crm-draft { border-top: 1px solid var(--line); }
+.crm-collaboration { @apply grid grid-cols-2 gap-4; }
+.crm-collaboration form fieldset { padding-bottom: 4px; }
+.crm-collaboration form fieldset > button { width: fit-content; }
+.crm-note-list strong { white-space: pre-wrap; overflow-wrap: anywhere; }
+.crm-tags { @apply flex flex-wrap gap-2; padding: 10px 20px 16px; }
+.crm-tags li {
+  @apply flex items-center gap-2;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--blue-bg);
+  color: var(--blue-ink);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.crm-tags li button { flex: none; border-radius: 4px; }
+.crm-tags li button:disabled { opacity: .5; }
+
 @media (max-width: 1050px) {
   .workspace-shell { grid-template-columns: 210px minmax(0, 1fr); }
   .topbar, .page { padding-inline: 22px; }
@@ -514,7 +568,7 @@ td strong { font-size: .94rem; font-weight: 650; white-space: nowrap; }
   .workspace-shell, .workspace-shell[data-collapsed="true"] { display: block; }
   .sidebar { position: static; height: auto; padding: 12px 15px; gap: 12px; }
   .sidebar nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 0; }
-  [data-collapsed="true"] .sidebar nav { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  [data-collapsed="true"] .sidebar nav { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   .sidebar .nav-label, .sidebar .sidebar-footer { display: none; }
   .nav-item { width: auto; flex: 1; padding-inline: 8px; margin: 0; justify-content: center; }
   .topbar { min-height: 58px; }
@@ -524,6 +578,7 @@ td strong { font-size: .94rem; font-weight: 650; white-space: nowrap; }
 
 @media (max-width: 710px) {
   .company-manager { grid-template-columns: minmax(0, 1fr); }
+  .crm-layout { grid-template-columns: minmax(0, 1fr); }
   .sidebar nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .nav-item .sidebar-text { white-space: normal; text-align: center; line-height: 1.2; }
 }
@@ -539,8 +594,9 @@ td strong { font-size: .94rem; font-weight: 650; white-space: nowrap; }
   .company-sections button { white-space: normal; text-align: left; }
   .company-panel-title .stat-icon { display: none; }
   .research-scores { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .crm-collaboration { grid-template-columns: minmax(0, 1fr); }
 }
 
-@media (max-width: 360px) {
+@media (max-width: 420px) {
   [data-collapsed="true"] .sidebar nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
