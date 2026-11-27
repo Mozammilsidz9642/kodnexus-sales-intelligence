@@ -100,6 +100,7 @@ describe('Company & Campaigns', () => {
     expect(Array.from(workspaceNav.querySelectorAll('button'), (item) => item.getAttribute('aria-label'))).toEqual([
       'Overview',
       'Company & Campaigns',
+      'Lead Discovery',
       'Team & RBAC',
       'Admin Panel',
       'Audit Log',

@@ -384,16 +384,64 @@ td strong { font-size: .94rem; font-weight: 650; white-space: nowrap; }
 .company-record strong { font-size: .9rem; }
 .company-record span { color: var(--muted); font-size: .82rem; }
 
+.discovery-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.discovery-column { @apply grid gap-4; min-width: 0; }
+.discovery-campaign { align-items: end; padding-bottom: 0; }
+.discovery-filters > .company-check { align-self: end; min-height: 38px; }
+.discovery-country-picker { @apply grid gap-2; }
+.discovery-country-tools { @apply flex flex-wrap items-center gap-2; }
+.discovery-country-tools > span { color: var(--muted); font-size: .875rem; margin-right: auto; }
+.discovery-country-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  max-height: 156px;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+.discovery-country-options input { flex: none; }
+.discovery-country-options label { overflow-wrap: anywhere; }
+.discovery-source-list { padding: 0 20px; }
+.discovery-source-list label {
+  @apply flex items-center justify-between gap-3;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.discovery-source-list small { display: block; color: var(--muted); font-size: .82rem; }
+.discovery-eligibility {
+  margin: 12px 20px 18px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  font-size: .875rem;
+}
+.discovery-eligibility[data-eligible="true"] { background: var(--green-bg); color: var(--green-ink); }
+.discovery-job-status { text-transform: capitalize; }
+.discovery-job-actions { @apply flex flex-wrap gap-2; padding: 16px 20px 0; }
+.discovery-job-note, .discovery-contact-note { color: var(--muted); font-size: .875rem; }
+.discovery-contact-note { padding-inline: 4px; }
+
 @media (max-width: 1050px) {
   .workspace-shell { grid-template-columns: 210px minmax(0, 1fr); }
   .topbar, .page { padding-inline: 22px; }
   .invite-fields { grid-template-columns: 1fr 1fr; }
+  .discovery-layout { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 790px) {
   .workspace-shell, .workspace-shell[data-collapsed="true"] { display: block; }
   .sidebar { position: static; height: auto; padding: 12px 15px; gap: 12px; }
-  .sidebar nav { display: flex; justify-content: space-between; gap: 4px; margin: 0; }
+  .sidebar nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 0; }
+  [data-collapsed="true"] .sidebar nav { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .sidebar .nav-label, .sidebar .sidebar-footer { display: none; }
   .nav-item { width: auto; flex: 1; padding-inline: 8px; margin: 0; justify-content: center; }
   .topbar { min-height: 58px; }
@@ -405,7 +453,6 @@ td strong { font-size: .94rem; font-weight: 650; white-space: nowrap; }
   .company-manager { grid-template-columns: minmax(0, 1fr); }
   .sidebar nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .nav-item .sidebar-text { white-space: normal; text-align: center; line-height: 1.2; }
-  [data-collapsed="true"] .sidebar nav { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
 
 @media (max-width: 525px) {

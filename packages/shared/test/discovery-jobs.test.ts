@@ -2,6 +2,7 @@ import {
   dataSourceConfigSchema,
   discoveredLeadSchema,
   discoveryJobSchema,
+  evaluateDiscoveryEligibility,
   leadContactSchema,
   resolveDiscoveryExcludeIndia,
 } from '@kodnexus/shared';
@@ -9,6 +10,35 @@ import { describe, expect, it } from 'vitest';
 
 const source = { providerKey: 'companies-house', name: 'Companies House', geoScope: ['GB'] };
 const job = { campaignId: '00000000-0000-4000-8000-000000000001', triggerType: 'manual' };
+
+describe('discovery eligibility', () => {
+  const ukRegistry = dataSourceConfigSchema.parse({ ...source, geoScope: ['Worldwide'], isEnabled: true });
+  const global = dataSourceConfigSchema.parse({
+    ...source,
+    providerKey: 'global_preview',
+    geoScope: ['Worldwide'],
+    isEnabled: true,
+  });
+
+  it('enforces Companies House UK coverage even with a broader configured scope', () => {
+    expect(evaluateDiscoveryEligibility({ countries: ['Germany'], sources: [ukRegistry] })).toMatchObject({
+      eligible: false,
+      code: 'NO_MATCHING_SOURCES',
+    });
+    expect(evaluateDiscoveryEligibility({ countries: ['United Kingdom', 'GB', 'India'], sources: [ukRegistry] }))
+      .toMatchObject({ eligible: true, effectiveCountries: ['United Kingdom'] });
+  });
+
+  it('honors explicit India overrides and excludes sources with no quota left', () => {
+    const input = { countries: ['IN'], excludeIndiaDefault: true, excludeIndia: false };
+    expect(evaluateDiscoveryEligibility({ ...input, sources: [global] })).toMatchObject({
+      eligible: true,
+      effectiveCountries: ['India'],
+    });
+    expect(evaluateDiscoveryEligibility({ ...input, sources: [{ ...global, quotaLimit: 0 }] }))
+      .toMatchObject({ eligible: false, code: 'NO_MATCHING_SOURCES' });
+  });
+});
 
 describe('discovery sources', () => {
   it('normalizes provider keys and defaults sources to disabled with zero usage', () => {

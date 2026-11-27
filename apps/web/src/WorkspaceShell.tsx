@@ -7,6 +7,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  ScanSearch,
   Settings2,
   Sun,
   UsersRound,
@@ -16,6 +17,7 @@ import type { ReactNode } from 'react';
 const views = [
   { name: 'Overview', icon: LayoutDashboard },
   { name: 'Company & Campaigns', icon: Building2 },
+  { name: 'Lead Discovery', icon: ScanSearch },
   { name: 'Team & RBAC', icon: UsersRound },
   { name: 'Admin Panel', icon: Settings2 },
   { name: 'Audit Log', icon: ListChecks },

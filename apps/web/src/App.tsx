@@ -1,6 +1,8 @@
-import type { Role } from '@kodnexus/shared';
+import { canWrite, type Role } from '@kodnexus/shared';
 import { useEffect, useReducer, useState } from 'react';
 import { CompanyCampaignsView } from './company/CompanyCampaignsView.js';
+import { DiscoveryView, initialDiscoverySources } from './discovery/DiscoveryView.js';
+import { previewReducer, type PreviewJobs } from './discovery/preview.js';
 import { TeamView } from './TeamView.js';
 import { WorkspaceShell, type Theme, type View } from './WorkspaceShell.js';
 import { AdminPanel, AuditLog, Overview } from './WorkspaceViews.js';
@@ -22,6 +24,8 @@ export default function App() {
   const [view, setView] = useState<View>('Overview');
   const [role, setRole] = useState<Role>('Founder');
   const [workspace, dispatch] = useReducer(workspaceReducer, initialWorkspace);
+  const [discoverySources, setDiscoverySources] = useState(initialDiscoverySources);
+  const [previewJobs, dispatchPreview] = useReducer(previewReducer, {} as PreviewJobs);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -58,6 +62,24 @@ export default function App() {
           role={role}
           onChange={(change) => dispatch({ type: 'company', actor: role, change })}
           onSectionChange={() => dispatch({ type: 'clearFeedback' })}
+        />
+      )}
+      {view === 'Lead Discovery' && (
+        <DiscoveryView
+          campaigns={workspace.company.campaigns}
+          icps={workspace.company.icps}
+          excludeIndiaDefault={workspace.settings.excludeIndiaDefault}
+          role={role}
+          sources={discoverySources}
+          onToggleSource={(providerKey) => {
+            if (!canWrite(role)) return;
+            setDiscoverySources((current) => current.map((source) =>
+              source.providerKey === providerKey ? { ...source, isEnabled: !source.isEnabled } : source,
+            ));
+          }}
+          jobs={previewJobs}
+          dispatch={dispatchPreview}
+          onManageCampaigns={() => navigate('Company & Campaigns')}
         />
       )}
       {view === 'Team & RBAC' && (

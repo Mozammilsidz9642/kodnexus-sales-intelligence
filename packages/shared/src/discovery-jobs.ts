@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { IcpFilters } from './company-intelligence.js';
+import { campaignSchema, icpFiltersSchema, type IcpFilters } from './company-intelligence.js';
 import type { WorkspaceSettings } from './schemas.js';
 
 const text = z.string().trim().min(1);
@@ -36,6 +36,111 @@ export function resolveDiscoveryExcludeIndia(
   campaign?: Partial<Pick<IcpFilters, 'excludeIndia'>>,
 ): boolean {
   return campaign?.excludeIndia ?? workspace?.excludeIndiaDefault ?? excludeIndiaByDefault;
+}
+
+// ISO 3166-1 alpha-2 regions. Intl supplies the English display names.
+const countryCodes = `
+  AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS
+  BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG
+  EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN
+  HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI
+  LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC
+  NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA
+  SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR
+  TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW
+`.trim().split(/\s+/);
+
+const regionNames = new Intl.DisplayNames('en', { type: 'region' });
+const countriesByCode = new Map(countryCodes.map((code) => [code, regionNames.of(code) ?? code]));
+export const DISCOVERY_COUNTRIES: readonly string[] = Array.from(countriesByCode.values()).sort(
+  (a, b) => a.localeCompare(b, 'en'),
+);
+
+function geoKey(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+const countriesByName = new Map(DISCOVERY_COUNTRIES.map((name) => [geoKey(name), name]));
+const countryAliases = new Map([
+  ['uk', 'GB'],
+  ['gbr', 'GB'],
+  ['great britain', 'GB'],
+  ['ind', 'IN'],
+  ['republic of india', 'IN'],
+  ['usa', 'US'],
+  ['united states of america', 'US'],
+  ['turkey', 'TR'],
+]);
+
+export function discoveryCountryName(value: string): string | undefined {
+  const key = geoKey(value);
+  const code = countryAliases.get(key) ?? key.toUpperCase();
+  return countriesByCode.get(code) ?? countriesByName.get(key);
+}
+
+export const discoveryRunSchema = z.strictObject({
+  campaignId: z.uuid(),
+  discoveryMode: campaignSchema.shape.discoveryMode,
+  countries: z.array(text.refine((value) => Boolean(discoveryCountryName(value)), {
+    message: 'Use a recognized country name or country code',
+  })),
+  excludeIndiaDefault: z.boolean().optional(),
+  excludeIndia: z.boolean().optional(),
+  industries: icpFiltersSchema.shape.industries,
+  subIndustries: icpFiltersSchema.shape.subIndustries,
+  keywords: icpFiltersSchema.shape.keywords,
+  signals: icpFiltersSchema.shape.signals,
+  sources: z.array(dataSourceConfigSchema),
+});
+
+export type DiscoveryRun = z.infer<typeof discoveryRunSchema>;
+type EligibilityInput = Pick<DiscoveryRun, 'countries' | 'excludeIndiaDefault' | 'excludeIndia' | 'sources'>;
+type SourceCoverage = { providerKey: string; countries: string[] };
+type EligibilityResult = {
+  excludeIndia: boolean;
+  effectiveCountries: string[];
+} & (
+  | { eligible: true; usableSources: SourceCoverage[] }
+  | {
+      eligible: false;
+      code: 'NO_ENABLED_SOURCES' | 'NO_COUNTRIES' | 'NO_MATCHING_SOURCES';
+      message: string;
+    }
+);
+
+export function evaluateDiscoveryEligibility(input: EligibilityInput): EligibilityResult {
+  const excludeIndia = resolveDiscoveryExcludeIndia(input, input);
+  const effectiveCountries = [...new Set(input.countries.map(discoveryCountryName))].filter(
+    (country): country is string => country !== undefined && (!excludeIndia || country !== 'India'),
+  );
+  const base = { excludeIndia, effectiveCountries };
+  const enabled = input.sources.filter((source) => source.isEnabled);
+  if (enabled.length === 0) {
+    return { ...base, eligible: false, code: 'NO_ENABLED_SOURCES', message: 'Enable at least one discovery source.' };
+  }
+  if (effectiveCountries.length === 0) {
+    return { ...base, eligible: false, code: 'NO_COUNTRIES', message: 'Select at least one country that is included in the run.' };
+  }
+
+  const usableSources = enabled.flatMap((source) => {
+    if (source.quotaLimit !== null && source.quotaUsed >= source.quotaLimit) return [];
+    const worldwide = source.geoScope.some((value) => ['worldwide', 'global', '*'].includes(geoKey(value)));
+    const scope = new Set(source.geoScope.map(discoveryCountryName));
+    const ukOnly = source.providerKey.replace(/-/g, '_') === 'companies_house';
+    const countries = effectiveCountries.filter(
+      (country) => (!ukOnly || country === 'United Kingdom') && (worldwide || scope.has(country)),
+    );
+    return countries.length ? [{ providerKey: source.providerKey, countries }] : [];
+  });
+
+  return usableSources.length
+    ? { ...base, eligible: true, usableSources }
+    : {
+        ...base,
+        eligible: false,
+        code: 'NO_MATCHING_SOURCES',
+        message: 'No usable discovery source matches the selected countries.',
+      };
 }
 
 export const discoveryConfigSnapshotSchema = z
