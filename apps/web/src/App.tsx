@@ -1,0 +1,81 @@
+import type { Role } from '@kodnexus/shared';
+import { useEffect, useReducer, useState } from 'react';
+import { TeamView } from './TeamView.js';
+import { WorkspaceShell, type Theme, type View } from './WorkspaceShell.js';
+import { AdminPanel, AuditLog, Overview } from './WorkspaceViews.js';
+import { initialWorkspace, workspaceReducer } from './workspace.js';
+
+const themeKey = 'kodnexus_web_theme';
+
+function readTheme(): Theme {
+  try {
+    return window.localStorage.getItem(themeKey) === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+export default function App() {
+  const [theme, setTheme] = useState(readTheme);
+  const [collapsed, setCollapsed] = useState(false);
+  const [view, setView] = useState<View>('Overview');
+  const [role, setRole] = useState<Role>('Founder');
+  const [workspace, dispatch] = useReducer(workspaceReducer, initialWorkspace);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem(themeKey, theme);
+    } catch {
+      // The toggle still works in sessions where storage is unavailable.
+    }
+  }, [theme]);
+
+  function navigate(next: View) {
+    setView(next);
+    dispatch({ type: 'clearFeedback' });
+  }
+
+  return (
+    <WorkspaceShell
+      view={view}
+      onViewChange={navigate}
+      role={role}
+      onRoleChange={(next) => {
+        setRole(next);
+        dispatch({ type: 'clearFeedback' });
+      }}
+      collapsed={collapsed}
+      onCollapse={() => setCollapsed((current) => !current)}
+      theme={theme}
+      onThemeChange={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
+    >
+      {view === 'Overview' && <Overview {...workspace} role={role} onNavigate={navigate} />}
+      {view === 'Team & RBAC' && (
+        <TeamView
+          key={role}
+          role={role}
+          members={workspace.members}
+          onInvite={(fullName, email, nextRole) =>
+            dispatch({ type: 'invite', actor: role, fullName, email, role: nextRole })
+          }
+          onChange={(email, next) => dispatch({ type: 'changeMember', actor: role, email, next })}
+        />
+      )}
+      {view === 'Admin Panel' && (
+        <AdminPanel
+          key={role}
+          role={role}
+          settings={workspace.settings}
+          onSave={(settings) => dispatch({ type: 'saveSettings', actor: role, settings })}
+        />
+      )}
+      {view === 'Audit Log' && <AuditLog role={role} entries={workspace.audit} />}
+      {workspace.feedback && (
+        <p role={workspace.feedback.error ? 'alert' : 'status'} className="feedback" data-error={workspace.feedback.error}>
+          {workspace.feedback.message}
+        </p>
+      )}
+    </WorkspaceShell>
+  );
+}

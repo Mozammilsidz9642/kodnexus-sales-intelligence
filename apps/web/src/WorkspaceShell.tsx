@@ -1,0 +1,131 @@
+import { ROLES, roleSchema, type Role } from '@kodnexus/shared';
+import {
+  ChevronDown,
+  LayoutDashboard,
+  ListChecks,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings2,
+  Sun,
+  UsersRound,
+} from 'lucide-react';
+import type { ReactNode } from 'react';
+
+const views = [
+  { name: 'Overview', icon: LayoutDashboard },
+  { name: 'Team & RBAC', icon: UsersRound },
+  { name: 'Admin Panel', icon: Settings2 },
+  { name: 'Audit Log', icon: ListChecks },
+] as const;
+
+export type View = (typeof views)[number]['name'];
+export type Theme = 'light' | 'dark';
+
+type Props = {
+  view: View;
+  onViewChange: (view: View) => void;
+  role: Role;
+  onRoleChange: (role: Role) => void;
+  collapsed: boolean;
+  onCollapse: () => void;
+  theme: Theme;
+  onThemeChange: () => void;
+  children: ReactNode;
+};
+
+export function WorkspaceShell({
+  view,
+  onViewChange,
+  role,
+  onRoleChange,
+  collapsed,
+  onCollapse,
+  theme,
+  onThemeChange,
+  children,
+}: Props) {
+  const SidebarIcon = collapsed ? PanelLeftOpen : PanelLeftClose;
+  const ThemeIcon = theme === 'light' ? Moon : Sun;
+
+  return (
+    <div className="workspace-shell" data-collapsed={collapsed}>
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>
+          <div className="sidebar-text">
+            <strong>Kodnexus</strong>
+            <small>Sales Intelligence</small>
+          </div>
+        </div>
+        <nav id="workspace-navigation" aria-label="Workspace navigation">
+          <p className="nav-label sidebar-text">Workspace</p>
+          {views.map(({ name, icon: Icon }) => (
+            <button
+              key={name}
+              type="button"
+              className="nav-item"
+              aria-label={name}
+              aria-current={view === name ? 'page' : undefined}
+              title={name}
+              onClick={() => onViewChange(name)}
+            >
+              <Icon size={19} aria-hidden="true" />
+              <span className="sidebar-text">{name}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <span className="workspace-avatar" aria-hidden="true">K</span>
+          <div className="sidebar-text">
+            <strong>Kodnexus Workspace</strong>
+            <small>Internal workspace</small>
+          </div>
+        </div>
+      </aside>
+      <div className="workspace-body">
+        <header className="topbar">
+          <div className="topbar-location">
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-expanded={!collapsed}
+              aria-controls="workspace-navigation"
+              onClick={onCollapse}
+              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              <SidebarIcon size={19} aria-hidden="true" />
+            </button>
+            <span className="topbar-crumb"><span>Workspace</span><span aria-hidden="true">/</span>{view}</span>
+          </div>
+          <div className="topbar-controls">
+            <label className="role-control">
+              <span>Preview as</span>
+              <span className="select-wrap">
+                <select
+                  aria-label="Preview role"
+                  value={role}
+                  onChange={(event) => onRoleChange(roleSchema.parse(event.target.value))}
+                >
+                  {ROLES.map((option) => <option key={option}>{option}</option>)}
+                </select>
+                <ChevronDown size={15} aria-hidden="true" />
+              </span>
+            </label>
+            <button
+              type="button"
+              className="icon-button theme-button"
+              onClick={onThemeChange}
+              aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+              title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+            >
+              <ThemeIcon size={19} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+        <main className="page">{children}</main>
+      </div>
+    </div>
+  );
+}
