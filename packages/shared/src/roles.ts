@@ -10,12 +10,16 @@ export function isReadOnlyRole(role: Role): boolean {
   return role === 'Viewer';
 }
 
+export function canWrite(role: Role): boolean {
+  return !isReadOnlyRole(role);
+}
+
 export function canManageTeam(role: Role): boolean {
   return role === 'Founder' || role === 'Admin';
 }
 
 export function canAssignRole(actorRole: Role, targetRole: Role): boolean {
-  return actorRole === 'Founder' || (actorRole === 'Admin' && targetRole !== 'Founder');
+  return canManageTeam(actorRole) && (targetRole !== 'Founder' || actorRole === 'Founder');
 }
 
 /**
