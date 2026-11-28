@@ -88,6 +88,33 @@ describe('workspace authentication gate', () => {
     expect(container.querySelector('h1')?.textContent).toBe(workspace.name);
     expect(container.querySelector('[aria-label="Preview role"]')).toBeNull();
     expect(container.textContent).toContain('Signed in as Founder');
+    expect(container.textContent).toContain('Live Supabase');
+    fetchWorkspaces.mockImplementation((url: string) => Promise.resolve(Response.json({ data:
+      url.endsWith('/foundation') ? { members: [], audit: [], settings: {
+        excludeIndiaDefault: true, dailySendCap: 0, emergencyKillSwitch: false,
+      } } : { profile: null, offerings: [], icps: [], campaigns: [] },
+    })));
+    for (const name of ['Company & Campaigns', 'Lead Discovery', 'Research', 'CRM', 'Outreach & Sales', 'Team & Audit']) {
+      const tab = container.querySelector<HTMLButtonElement>(`#workspace-navigation button[aria-label="${name}"]`);
+      expect(tab, name).not.toBeNull();
+      await act(async () => tab!.click());
+      expect(tab?.getAttribute('aria-current')).toBe('page');
+      expect(container.querySelector('main h1')).not.toBeNull();
+    }
+    expect(fetchWorkspaces.mock.calls.slice(2).map(([url, init]) => [url, init.headers['x-workspace-id'], init.headers.Authorization])).toEqual([
+      ['/api/v1/company-intelligence', workspaceId, 'Bearer fixture-session-token'],
+      ['/api/v1/foundation', workspaceId, 'Bearer fixture-session-token'],
+    ]);
+    await submit({ fullName: 'Fixture Member', email: 'member@example.test' });
+    expect(fetchWorkspaces).toHaveBeenCalledWith('/api/v1/foundation/invites', expect.objectContaining({ method: 'POST',
+      body: JSON.stringify({ fullName: 'Fixture Member', email: 'member@example.test', role: 'Viewer' }),
+    }));
+    const companyTab = container.querySelector<HTMLButtonElement>('#workspace-navigation button[aria-label="Company & Campaigns"]');
+    await act(async () => companyTab!.click());
+    await submit({ websiteUrl: 'https://company.example.test', summary: 'Fixture summary' });
+    expect(fetchWorkspaces).toHaveBeenCalledWith('/api/v1/company-intelligence/profile', expect.objectContaining({ method: 'PUT',
+      body: JSON.stringify({ websiteUrl: 'https://company.example.test', summary: 'Fixture summary', targetMarkets: [], capabilities: [], opportunities: [] }),
+    }));
     const button = [...container.querySelectorAll('button')].find(({ textContent }) => textContent === 'Sign Out');
     await act(async () => button!.click());
     expect(signOut).toHaveBeenCalledOnce();

@@ -2,12 +2,15 @@ import {
   canAssignRole,
   canChangeMember,
   canManageTeam,
+  memberStatusSchema,
+  teamMemberInviteSchema,
   teamMemberRoleUpdateSchema,
   workspaceSettingsSchema,
   type MemberStatus,
   type Role,
 } from '@kodnexus/shared';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { databaseFailure, requireLiveWorkspace } from '../lib/live-workspace.js';
 import {
   parseUuid,
   roleContext,
@@ -19,6 +22,9 @@ type MemberRoleState = {
   member: { role: Role; status: MemberStatus };
   activeFounderCount: number;
 };
+
+const memberUpdateSchema = teamMemberRoleUpdateSchema.extend({ status: memberStatusSchema });
+const settingsColumns = 'exclude_india_default, daily_send_cap, emergency_kill_switch';
 
 export type FoundationOptions = {
   resolveActor?: ResolveActor;
@@ -33,7 +39,67 @@ export function createFoundationRoutes({ resolveActor, resolveMemberRoleState }:
   const routes = new Hono<RoleContextEnv>();
   const withRole = roleContext(resolveActor);
 
-  routes.post('/workspace/settings', withRole, async (c) => {
+  routes.get('/foundation', withRole, requireLiveWorkspace, async (c) => {
+    const client = c.var.liveClient!;
+    const { workspaceId, role } = c.var.roleContext;
+    const [settings, members, audit] = await Promise.all([
+      client.from('workspaces').select(settingsColumns).eq('id', workspaceId).maybeSingle(),
+      client.from('workspace_members').select('id, email, full_name, role, status, user_id')
+        .eq('workspace_id', workspaceId).order('created_at'),
+      canManageTeam(role) ? client.from('audit_logs').select('id, action, actor_role, created_at')
+        .eq('workspace_id', workspaceId).order('created_at', { ascending: false }).limit(100) : null,
+    ]);
+    const error = settings.error ?? members.error ?? audit?.error;
+    if (error || !settings.data || !members.data) return databaseFailure(c, error);
+    return c.json({ data: {
+      settings: {
+        excludeIndiaDefault: settings.data.exclude_india_default,
+        dailySendCap: settings.data.daily_send_cap,
+        emergencyKillSwitch: settings.data.emergency_kill_switch,
+      },
+      members: members.data.map((row) => ({ id: row.id, email: row.email, fullName: row.full_name ?? row.email,
+        role: row.role, status: row.status, userId: row.user_id })),
+      audit: (audit?.data ?? []).map((row) => ({ id: row.id, createdAt: row.created_at, summary: row.action, actor: row.actor_role ?? 'System' })),
+    } });
+  });
+
+  routes.post('/foundation/invites', withRole, requireLiveWorkspace, async (c) => {
+    const invite = teamMemberInviteSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!invite.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Enter a valid member invitation' } }, 400);
+    const { role, workspaceId } = c.var.roleContext;
+    if (!canAssignRole(role, invite.data.role)) return databaseFailure(c, { code: '42501' });
+    // Pending invitations are scoped membership rows, as defined by migration 0001.
+    const { error } = await c.var.liveClient!.from('workspace_members').insert({ workspace_id: workspaceId,
+      email: invite.data.email.toLowerCase(), full_name: invite.data.fullName, title: invite.data.title, role: invite.data.role });
+    if (error) return databaseFailure(c, error);
+    return c.json({ data: { status: 'invited' } }, 201);
+  });
+
+  routes.on(['PATCH', 'DELETE'], '/foundation/members/:memberId', withRole, requireLiveWorkspace, async (c) => {
+    const { workspaceId, role } = c.var.roleContext;
+    if (!canManageTeam(role)) return databaseFailure(c, { code: '42501' });
+    const memberId = parseUuid(c.req.param('memberId'));
+    if (!memberId) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid member ID' } }, 400);
+    const table = c.var.liveClient!.from('workspace_members');
+    let change;
+    if (c.req.method === 'DELETE') {
+      change = table.delete();
+    } else {
+      const input = memberUpdateSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!input.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid member update' } }, 400);
+      if (!canAssignRole(role, input.data.role)) return databaseFailure(c, { code: '42501' });
+      change = table.update(input.data);
+    }
+    const { data, error } = await change.eq('workspace_id', workspaceId).eq('id', memberId).select('id').maybeSingle();
+    if (error) return databaseFailure(c, error);
+    if (!data) return c.json({ error: { code: 'NOT_FOUND', message: 'Member not found or unavailable to your role' } }, 404);
+    return c.json({ data: { id: memberId } });
+  });
+
+  routes.post('/workspace/settings', withRole, (c) => saveSettings(c, false));
+  routes.post('/foundation/settings', withRole, requireLiveWorkspace, (c) => saveSettings(c, true));
+
+  async function saveSettings(c: Context<RoleContextEnv>, persist: boolean) {
     if (!canManageTeam(c.var.roleContext.role)) {
       return c.json(
         { error: { code: 'FORBIDDEN', message: 'Workspace settings require a Founder or Admin' } },
@@ -49,8 +115,16 @@ export function createFoundationRoutes({ resolveActor, resolveMemberRoleState }:
       );
     }
 
+    const client = persist ? c.var.liveClient : undefined;
+    if (client) {
+      const { excludeIndiaDefault, dailySendCap, emergencyKillSwitch } = settings.data;
+      const { data, error } = await client.from('workspaces').update({ exclude_india_default: excludeIndiaDefault,
+        daily_send_cap: dailySendCap, emergency_kill_switch: emergencyKillSwitch })
+        .eq('id', c.var.roleContext.workspaceId).select('id').maybeSingle();
+      if (error || !data) return databaseFailure(c, error ?? { code: '42501' });
+    }
     return c.json({ data: settings.data });
-  });
+  }
 
   routes.post('/team/role-check', withRole, async (c) => {
     const { role, workspaceId } = c.var.roleContext;
@@ -81,14 +155,27 @@ export function createFoundationRoutes({ resolveActor, resolveMemberRoleState }:
       );
     }
 
-    if (!resolveMemberRoleState) {
+    const client = c.var.liveClient;
+    if (!resolveMemberRoleState && !client) {
       return c.json(
         { error: { code: 'MEMBER_STATE_UNAVAILABLE', message: 'Member state is unavailable' } },
         503,
       );
     }
 
-    const state = await resolveMemberRoleState(workspaceId, memberId);
+    let state: MemberRoleState | null = null;
+    if (resolveMemberRoleState) {
+      state = await resolveMemberRoleState(workspaceId, memberId);
+    } else if (client) {
+      const [member, founders] = await Promise.all([
+        client.from('workspace_members').select('role, status').eq('workspace_id', workspaceId).eq('id', memberId).maybeSingle(),
+        client.from('workspace_members').select('id', { count: 'exact', head: true }).eq('workspace_id', workspaceId)
+          .eq('role', 'Founder').eq('status', 'active'),
+      ]);
+      const error = member.error ?? founders.error;
+      if (error || founders.count === null) return databaseFailure(c, error);
+      if (member.data) state = { member: member.data, activeFounderCount: founders.count };
+    }
     if (!state) {
       return c.json(
         { error: { code: 'NOT_FOUND', message: 'Member not found in this workspace' } },

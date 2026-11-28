@@ -30,7 +30,12 @@ const views = [
   { name: 'Audit Log', icon: ListChecks },
 ] as const;
 
-export type View = (typeof views)[number]['name'];
+const liveViews = [
+  views[0], views[1], views[2], { name: 'Research', icon: FileSearch },
+  { name: 'CRM', icon: ClipboardCheck }, views[5], { name: 'Team & Audit', icon: UsersRound },
+] as const;
+
+export type View = (typeof views)[number]['name'] | (typeof liveViews)[number]['name'];
 export type Theme = 'light' | 'dark';
 
 type Props = {
@@ -38,7 +43,7 @@ type Props = {
   onViewChange: (view: View) => void;
   role: Role;
   onRoleChange?: (role: Role) => void;
-  live?: { session: WorkspaceSession; name: string; signOut: () => void };
+  live?: { session: WorkspaceSession; workspaceName: string; signOut: () => void };
   collapsed: boolean;
   onCollapse: () => void;
   theme: Theme;
@@ -62,7 +67,7 @@ export function WorkspaceShell({
   const ThemeIcon = theme === 'light' ? Moon : Sun;
 
   return (
-    <div className="workspace-shell" data-collapsed={collapsed}>
+    <div className="workspace-shell" data-collapsed={collapsed} data-mode={live ? 'live' : 'preview'}>
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>
@@ -73,7 +78,7 @@ export function WorkspaceShell({
         </div>
         <nav id="workspace-navigation" aria-label="Workspace navigation">
           <p className="nav-label sidebar-text">Workspace</p>
-          {views.filter(({ name }) => !live || name === 'Overview').map(({ name, icon: Icon }) => (
+          {(live ? liveViews : views).map(({ name, icon: Icon }) => (
             <button
               key={name}
               type="button"
@@ -91,7 +96,7 @@ export function WorkspaceShell({
         <div className="sidebar-footer">
           <span className="workspace-avatar" aria-hidden="true">K</span>
           <div className="sidebar-text">
-            <strong>{live?.name ?? 'Kodnexus Workspace'}</strong>
+            <strong>{live?.workspaceName ?? 'Kodnexus Workspace'}</strong>
             <small>{live ? 'Live workspace' : 'Internal workspace'}</small>
           </div>
         </div>
@@ -115,6 +120,7 @@ export function WorkspaceShell({
           <div className="topbar-controls">
             {live ? (
               <>
+                <span className="workspace-live-badge">Live Supabase</span>
                 <span className="role-control">{live.session.actorRole}</span>
                 <button type="button" className="button button-quiet" onClick={live.signOut}>Sign Out</button>
               </>

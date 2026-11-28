@@ -89,6 +89,7 @@ button:disabled, select:disabled, fieldset:disabled { cursor: not-allowed; }
 .auth-card [role="alert"], .auth-error { color: #ffc1cf; }
 .auth-error { background: #462938; padding: 12px 20px; }
 .workspace-switcher { display: flex; gap: 12px; align-items: center; padding: 12px 20px; }
+.workspace-live-badge { color: var(--green-ink); background: var(--green-bg); border-radius: 999px; padding: 4px 9px; font-size: .75rem; white-space: nowrap; }
 
 .workspace-shell {
   display: grid;

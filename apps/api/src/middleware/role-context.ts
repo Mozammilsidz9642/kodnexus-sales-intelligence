@@ -1,5 +1,6 @@
 import { roleSchema, teamMemberCreateSchema, type Role } from '@kodnexus/shared';
 import { createMiddleware } from 'hono/factory';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { createUserSupabaseClient, isSupabaseConfigured, type SupabaseEnv } from '../lib/supabase.js';
 
 type VerifiedActor = {
@@ -12,7 +13,7 @@ type RoleContext = (VerifiedActor & { actorRole: Role }) | {
   role: 'Viewer'; actorId?: never; workspaceId?: never; actorRole?: never;
 };
 
-export type RoleContextEnv = { Bindings: SupabaseEnv; Variables: { roleContext: RoleContext } };
+export type RoleContextEnv = { Bindings: SupabaseEnv; Variables: { roleContext: RoleContext; liveClient?: SupabaseClient } };
 
 /** Resolve the caller from verified credentials and an active membership in the requested workspace. */
 export type ResolveActor = (
@@ -53,7 +54,7 @@ async function verifySupabaseActor(authorization: string, workspaceId: string | 
 
     const role = roleSchema.safeParse(membership.data?.role);
     if (!role.success) return forbidden;
-    return { actor: { workspaceId, actorId, role: role.data } };
+    return { actor: { workspaceId, actorId, role: role.data }, client };
   } catch {
     return unavailable;
   }
@@ -66,6 +67,7 @@ export function roleContext(resolveActor?: ResolveActor) {
     const workspaceId = parseUuid(c.req.header('x-workspace-id'));
     const authorization = c.req.header('Authorization');
     let actor: VerifiedActor | null = null;
+    let liveClient: SupabaseClient | undefined;
     if (resolveActor && workspaceId) {
       actor = await resolveActor(c.req.raw, workspaceId);
     } else if (!resolveActor && authorization !== undefined && isSupabaseConfigured(c.env)) {
@@ -76,6 +78,7 @@ export function roleContext(resolveActor?: ResolveActor) {
         return c.json({ error: { code, message } }, status);
       }
       actor = result.actor;
+      liveClient = result.client;
     }
 
     if (workspaceId && actor) {
@@ -93,6 +96,7 @@ export function roleContext(resolveActor?: ResolveActor) {
         (claimedRole === undefined || claimedRole === role.data)
       ) {
         c.set('roleContext', { actorId, workspaceId, role: role.data, actorRole: role.data });
+        if (liveClient) c.set('liveClient', liveClient);
       }
     }
 
