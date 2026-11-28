@@ -25,6 +25,8 @@ jobs:
         run: npm run check:structure
       - name: Print repository status
         run: npm run status
+      - name: Verify database migrations and RLS
+        run: npm run test:db
       - name: Typecheck shared
         run: npm --workspace=@kodnexus/shared run typecheck
       - name: Test shared
