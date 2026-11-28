@@ -17,12 +17,24 @@ const { createClient, getUser, from, select, eq, maybeSingle } = vi.hoisted(() =
   maybeSingle: vi.fn(),
 }));
 
+const readEnvFile = vi.hoisted(() => vi.fn((): string => {
+  throw Object.assign(new Error('Fixture .env not found'), { code: 'ENOENT' });
+}));
+
 vi.mock('@supabase/supabase-js', () => ({ createClient }));
+vi.mock('node:fs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:fs')>()),
+  readFileSync: readEnvFile,
+}));
 
 const env = {
   SUPABASE_URL: 'https://supabase.example.test',
   SUPABASE_ANON_KEY: 'test-anon-key',
   SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key',
+};
+const keyAliases = {
+  SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture',
+  SUPABASE_SECRET_KEY: 'sb_secret_fixture',
 };
 const actorId = '00000000-0000-4000-8000-000000000002';
 const workspaceId = '00000000-0000-4000-8000-000000000001';
@@ -48,7 +60,7 @@ function postSettings(extraHeaders: Record<string, string> = {}) {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  for (const key of Object.keys(env)) vi.stubEnv(key, undefined);
+  for (const key of Object.keys({ ...env, ...keyAliases })) vi.stubEnv(key, undefined);
 
   createClient.mockReturnValue({ auth: { getUser }, from });
   getUser.mockResolvedValue({ data: { user: { id: actorId } }, error: null });
@@ -79,6 +91,69 @@ describe('Supabase live wiring', () => {
     expect(createClient).toHaveBeenCalledExactlyOnceWith(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
       auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false },
     });
+  });
+
+  it('uses publishable and secret aliases when primary keys are missing or blank', () => {
+    vi.stubEnv('SUPABASE_URL', env.SUPABASE_URL);
+    vi.stubEnv('SUPABASE_ANON_KEY', ' ');
+    for (const [key, value] of Object.entries(keyAliases)) vi.stubEnv(key, value);
+
+    expect(isSupabaseConfigured()).toBe(true);
+    createUserSupabaseClient(token);
+    createAdminSupabaseClient();
+    expect(createClient.mock.calls.map(([, key]) => key)).toEqual([
+      keyAliases.SUPABASE_PUBLISHABLE_KEY, keyAliases.SUPABASE_SECRET_KEY,
+    ]);
+  });
+
+  it('prefers the primary keys when both environment names are set', () => {
+    configureEnv();
+    for (const [key, value] of Object.entries(keyAliases)) vi.stubEnv(key, value);
+
+    createUserSupabaseClient(token);
+    createAdminSupabaseClient();
+    expect(createClient.mock.calls.map(([, key]) => key)).toEqual([
+      env.SUPABASE_ANON_KEY, env.SUPABASE_SERVICE_ROLE_KEY,
+    ]);
+  });
+
+  it('loads the root .env independently of cwd and parses quoted values and comments', async () => {
+    readEnvFile.mockReturnValue('\uFEFF' + [
+      `SUPABASE_URL="${env.SUPABASE_URL}" # local fixture`,
+      `SUPABASE_PUBLISHABLE_KEY='${keyAliases.SUPABASE_PUBLISHABLE_KEY}'`,
+      `SUPABASE_SECRET_KEY=${keyAliases.SUPABASE_SECRET_KEY}`,
+    ].join('\r\n'));
+    vi.resetModules();
+    const local = await import('../src/lib/supabase.js');
+
+    expect(readEnvFile).toHaveBeenCalledExactlyOnceWith(new URL('../../../.env', import.meta.url), 'utf8');
+    expect(local.isSupabaseConfigured()).toBe(true);
+    expect(process.env.SUPABASE_URL).toBe(env.SUPABASE_URL);
+    local.createUserSupabaseClient(token);
+    local.createAdminSupabaseClient();
+    expect(createClient.mock.calls.map(([, key]) => key)).toEqual([
+      keyAliases.SUPABASE_PUBLISHABLE_KEY, keyAliases.SUPABASE_SECRET_KEY,
+    ]);
+  });
+
+  it('preserves process values and gives a process alias priority over a file primary key', async () => {
+    vi.stubEnv('SUPABASE_URL', env.SUPABASE_URL);
+    vi.stubEnv('SUPABASE_PUBLISHABLE_KEY', keyAliases.SUPABASE_PUBLISHABLE_KEY);
+    vi.stubEnv('SUPABASE_SECRET_KEY', '');
+    readEnvFile.mockReturnValue([
+      'SUPABASE_URL=https://file.example.test',
+      'SUPABASE_ANON_KEY=file-public-fixture',
+      'SUPABASE_SECRET_KEY=file-secret-fixture',
+    ].join('\n'));
+    vi.resetModules();
+    const local = await import('../src/lib/supabase.js');
+
+    expect(local.isSupabaseConfigured()).toBe(false);
+    expect(process.env.SUPABASE_URL).toBe(env.SUPABASE_URL);
+    expect(process.env.SUPABASE_ANON_KEY).toBeUndefined();
+    expect(process.env.SUPABASE_SECRET_KEY).toBe('');
+    local.createUserSupabaseClient(token);
+    expect(createClient).toHaveBeenCalledWith(env.SUPABASE_URL, keyAliases.SUPABASE_PUBLISHABLE_KEY, expect.any(Object));
   });
 
   it('reports configuration on versioned health without exposing settings', async () => {

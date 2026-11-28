@@ -1,22 +1,62 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 
 export type SupabaseEnv = {
   SUPABASE_URL?: string;
   SUPABASE_ANON_KEY?: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SECRET_KEY?: string;
 };
 
-function readSetting(key: keyof SupabaseEnv, bindings?: SupabaseEnv): string | undefined {
-  const value = bindings?.[key] ?? (typeof process === 'undefined' ? undefined : process.env[key]);
-  return typeof value === 'string' ? value.trim() || undefined : undefined;
+const urlKeys = ['SUPABASE_URL'] as const;
+const publicKeyNames = ['SUPABASE_ANON_KEY', 'SUPABASE_PUBLISHABLE_KEY'] as const;
+const adminKeyNames = ['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY'] as const;
+
+function readFrom(source: SupabaseEnv | undefined, keys: readonly (keyof SupabaseEnv)[]) {
+  for (const key of keys) {
+    const value = source?.[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+}
+
+function loadLocalSupabaseEnv(): void {
+  if (typeof process === 'undefined' || process.release?.name !== 'node') return;
+
+  let local: SupabaseEnv;
+  try {
+    const contents = readFileSync(new URL('../../../../.env', import.meta.url), 'utf8');
+    local = parseEnv(contents.replace(/^\uFEFF/, ''));
+  } catch {
+    // The file is optional. Configuration can still come from the runtime environment.
+    return;
+  }
+
+  for (const keys of [urlKeys, publicKeyNames, adminKeyNames]) {
+    // A runtime alias takes priority even if the file uses the primary name.
+    if (readFrom(process.env, keys)) continue;
+    for (const key of keys) {
+      const value = local[key];
+      if (process.env[key] === undefined && value !== undefined) process.env[key] = value;
+    }
+  }
+}
+
+loadLocalSupabaseEnv();
+
+function readSettings(bindings?: SupabaseEnv) {
+  const environment = typeof process === 'undefined' ? undefined : process.env;
+  return {
+    url: readFrom(bindings, urlKeys) ?? readFrom(environment, urlKeys),
+    publicKey: readFrom(bindings, publicKeyNames) ?? readFrom(environment, publicKeyNames),
+    adminKey: readFrom(bindings, adminKeyNames) ?? readFrom(environment, adminKeyNames),
+  };
 }
 
 export function isSupabaseConfigured(bindings?: SupabaseEnv): boolean {
-  return Boolean(
-    readSetting('SUPABASE_URL', bindings) &&
-    readSetting('SUPABASE_ANON_KEY', bindings) &&
-    readSetting('SUPABASE_SERVICE_ROLE_KEY', bindings),
-  );
+  const { url, publicKey, adminKey } = readSettings(bindings);
+  return Boolean(url && publicKey && adminKey);
 }
 
 const serverAuthOptions = {
@@ -27,11 +67,10 @@ const serverAuthOptions = {
 
 /** Request-scoped client that queries PostgREST under the caller's RLS policies. */
 export function createUserSupabaseClient(token: string, bindings?: SupabaseEnv): SupabaseClient | null {
-  const url = readSetting('SUPABASE_URL', bindings);
-  const key = readSetting('SUPABASE_ANON_KEY', bindings);
-  if (!url || !key || !token.trim()) return null;
+  const { url, publicKey } = readSettings(bindings);
+  if (!url || !publicKey || !token.trim()) return null;
 
-  return createClient(url, key, {
+  return createClient(url, publicKey, {
     auth: serverAuthOptions,
     global: { headers: { Authorization: `Bearer ${token}` } },
   });
@@ -39,9 +78,8 @@ export function createUserSupabaseClient(token: string, bindings?: SupabaseEnv):
 
 /** For trusted server operations that explicitly require bypassing RLS. */
 export function createAdminSupabaseClient(bindings?: SupabaseEnv): SupabaseClient | null {
-  const url = readSetting('SUPABASE_URL', bindings);
-  const key = readSetting('SUPABASE_SERVICE_ROLE_KEY', bindings);
-  if (!url || !key) return null;
+  const { url, adminKey } = readSettings(bindings);
+  if (!url || !adminKey) return null;
 
-  return createClient(url, key, { auth: serverAuthOptions });
+  return createClient(url, adminKey, { auth: serverAuthOptions });
 }
