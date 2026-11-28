@@ -1,0 +1,35 @@
+name: Worker Batch
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Batch execution mode
+        type: choice
+        required: true
+        default: dry-run
+        options:
+          - dry-run
+  # Keep cron disabled until live credentials, Supabase persistence, and GitHub
+  # Actions compute limits and acceptable use are verified in docs/feasibility-register.md.
+  # schedule:
+  #   - cron: '17 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  batch:
+    if: inputs.mode == 'dry-run'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install dependencies
+        run: npm ci
+      - name: Run worker dry run
+        run: npm --workspace=@kodnexus/worker run run:batch -- --dry-run

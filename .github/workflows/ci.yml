@@ -19,7 +19,27 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Install dependencies
+        run: npm ci
       - name: Verify repository structure
         run: npm run check:structure
       - name: Print repository status
         run: npm run status
+      - name: Typecheck shared
+        run: npm --workspace=@kodnexus/shared run typecheck
+      - name: Test shared
+        run: npm --workspace=@kodnexus/shared test
+      - name: Typecheck API
+        run: npm --workspace=@kodnexus/api run typecheck
+      - name: Test API
+        run: npm --workspace=@kodnexus/api test
+      - name: Typecheck worker
+        run: npm --workspace=@kodnexus/worker run typecheck
+      - name: Test worker
+        run: npm --workspace=@kodnexus/worker test
+      - name: Typecheck web
+        run: npm --workspace=@kodnexus/web run typecheck
+      - name: Test web
+        run: npm --workspace=@kodnexus/web test
+      - name: Build web
+        run: npm --workspace=@kodnexus/web run build
