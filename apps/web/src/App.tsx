@@ -4,6 +4,7 @@ import { CompanyCampaignsView } from './company/CompanyCampaignsView.js';
 import { CrmView } from './crm/CrmView.js';
 import { DiscoveryView, initialDiscoverySources } from './discovery/DiscoveryView.js';
 import { previewReducer, type PreviewJobs } from './discovery/preview.js';
+import { OutreachView } from './outreach/OutreachView.js';
 import { ResearchView } from './research/ResearchView.js';
 import { TeamView } from './TeamView.js';
 import { WorkspaceShell, type Theme, type View } from './WorkspaceShell.js';
@@ -109,6 +110,14 @@ export default function App() {
           onChange={(change) =>
             dispatch({ type: 'crm', actor: role, change, at: new Date().toISOString() })
           }
+        />
+      )}
+      {view === 'Outreach & Sales' && (
+        <OutreachView
+          role={role}
+          settings={workspace.settings}
+          outreach={workspace.outreach}
+          onChange={(change) => dispatch({ type: 'outreach', actor: role, change })}
         />
       )}
       {view === 'Admin Panel' && (

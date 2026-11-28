@@ -12,6 +12,8 @@ import {
 import { applyCompanyChange, initialCompany, type CompanyChange, type CompanyState } from './company/model.js';
 import { initialCrmPreview } from './crm/fixtures.js';
 import { applyCrmChange, type CrmChange, type CrmPreview } from './crm/model.js';
+import { initialOutreachPreview } from './outreach/fixtures.js';
+import { applyOutreachChange, type OutreachChange, type OutreachPreview } from './outreach/model.js';
 import { applyQuotaChange, initialQuotaPreview, type QuotaChange, type QuotaPreview } from './research/quota-preview.js';
 
 export type Member = {
@@ -29,6 +31,7 @@ type Workspace = {
   members: Member[];
   company: CompanyState;
   crm: CrmPreview;
+  outreach: OutreachPreview;
   researchQuota: QuotaPreview;
   settings: WorkspaceSettings;
   audit: AuditEntry[];
@@ -38,6 +41,7 @@ type Workspace = {
 export const initialWorkspace: Workspace = {
   company: initialCompany,
   crm: initialCrmPreview,
+  outreach: initialOutreachPreview,
   researchQuota: initialQuotaPreview,
   members: [
     { fullName: 'Alex Morgan', email: 'alex@example.com', role: 'Founder', status: 'active' },
@@ -52,6 +56,7 @@ type WorkspaceAction =
   | { type: 'clearFeedback' }
   | { type: 'company'; actor: Role; change: CompanyChange }
   | { type: 'crm'; actor: Role; change: CrmChange; at: string }
+  | { type: 'outreach'; actor: Role; change: OutreachChange }
   | { type: 'researchQuota'; actor: Role; change: QuotaChange }
   | { type: 'saveSettings'; actor: Role; settings: WorkspaceSettings }
   | { type: 'invite'; actor: Role; fullName: string; email: string; role: Role }
@@ -75,6 +80,12 @@ function record(state: Workspace, actor: Role, summary: string): Workspace {
 
 export function workspaceReducer(state: Workspace, action: WorkspaceAction): Workspace {
   if (action.type === 'clearFeedback') return { ...state, feedback: undefined };
+  if (action.type === 'outreach') {
+    const result = applyOutreachChange(state.outreach, action.actor, action.change);
+    if (!result) return { ...state, feedback: undefined };
+    if ('error' in result) return reject(state, result.error);
+    return record({ ...state, outreach: result.outreach }, action.actor, result.summary);
+  }
   if (action.type === 'crm') {
     const result = applyCrmChange(state.crm, action.actor, action.change, action.at);
     if (!result) return state;

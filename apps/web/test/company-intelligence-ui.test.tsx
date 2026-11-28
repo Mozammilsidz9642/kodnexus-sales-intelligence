@@ -103,6 +103,7 @@ describe('Company & Campaigns', () => {
       'Lead Discovery',
       'Research & Evidence',
       'CRM & Approvals',
+      'Outreach & Sales',
       'Team & RBAC',
       'Admin Panel',
       'Audit Log',
