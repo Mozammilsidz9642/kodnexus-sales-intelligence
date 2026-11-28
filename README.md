@@ -8,7 +8,7 @@ Internal AI-assisted business development, automatic lead discovery, company res
 
 ## Run workspace onboarding locally
 
-Use the root `.env` and the names in [`.env.example`](.env.example). Apply migrations `0001`–`0007` in order to the Supabase project used for onboarding. After `npm ci`, launch the API and web app in separate terminals.
+Use the root `.env` and the names in [`.env.example`](.env.example). Apply migrations `0001`–`0008` in order for live onboarding, Foundation, and Company Intelligence. After `npm ci`, launch the API and web app in separate terminals.
 
 ```sh
 npm --workspace=@kodnexus/api run dev

@@ -7,6 +7,6 @@ npm ci
 npm run test:db
 ```
 
-Each run starts a fresh in-memory PostgreSQL database with PGlite, installs a minimal Supabase Auth shim, and applies migrations `0001` through `0007` in order. The suite uses synthetic fixtures and runs locally without Docker, a Supabase project, or database credentials. The database is discarded when the suite finishes. [PGlite API reference](https://pglite.dev/docs/api)
+Each run starts a fresh in-memory PostgreSQL database with PGlite, installs a minimal Supabase Auth shim, and applies migrations `0001` through `0008` in order. The suite uses synthetic fixtures and runs locally without Docker, a Supabase project, or database credentials. The database is discarded when the suite finishes. [PGlite API reference](https://pglite.dev/docs/api)
 
 The tests check authenticated read isolation across all 23 application tables, cross-workspace writes, workspace-scoped foreign keys, duplicate lead domains and dispatch keys, and the India exclusion, campaign status, and legal eligibility defaults. They also check service-only provisioning, audit creation, and rollback if Founder insertion fails. Node's test runner reports each check and exits with a nonzero status on failure.

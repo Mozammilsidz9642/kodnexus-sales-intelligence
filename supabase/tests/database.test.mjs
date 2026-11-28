@@ -11,6 +11,7 @@ const migrations = [
   '0005_phase5_crm_and_approvals.sql',
   '0006_phase6_outreach_and_sales.sql',
   '0007_workspace_onboarding.sql',
+  '0008_live_workspace_audit.sql',
 ];
 
 const workspaceTables = [
@@ -40,7 +41,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0007', async (t) => {
+test('Supabase database migrations 0001–0008', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -181,5 +182,29 @@ test('Supabase database migrations 0001–0007', async (t) => {
     }), { code: '23503' });
     const { rows } = await db.query("select id from public.workspaces where slug = 'rollback-fixture'");
     assert.deepEqual(rows, []);
+  });
+
+  await t.test('user-scoped changes audit invitations and company operations without allowing forged audits', async () => {
+    const { user_id: userId, workspace_id: workspaceId } = workspaceA;
+    await asAuthenticated(db, userId, async (tx) => {
+      await tx.query(`insert into public.workspace_members (workspace_id, email, role)
+        values ($1, 'invite@example.test', 'Viewer')`, [workspaceId]);
+      const stale = await tx.query("select public.approve_company_profile($1, '2000-01-01') as approved", [workspaceId]);
+      assert.equal(stale.rows[0].approved, false);
+      const approved = await tx.query('select public.approve_company_profile($1, updated_at) as approved from public.company_profiles where workspace_id = $1', [workspaceId]);
+      assert.equal(approved.rows[0].approved, true);
+      const scoped = await tx.query('select approved_by from public.company_profiles where workspace_id = $1', [workspaceId]);
+      assert.equal(scoped.rows[0].approved_by, userId);
+      await tx.query("update public.company_profiles set summary = 'Revised' where workspace_id = $1", [workspaceId]);
+      const revised = await tx.query('select approved_by from public.company_profiles where workspace_id = $1', [workspaceId]);
+      assert.equal(revised.rows[0].approved_by, null);
+    });
+    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(
+      "insert into public.audit_logs (workspace_id, action, entity_type) values ($1, 'fake', 'fake')", [workspaceId])), { code: '42501' });
+    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(
+      "select public.approve_company_profile($1, '2000-01-01')", [workspaceB.workspace_id])), { code: '42501' });
+    const { rows } = await db.query('select action from public.audit_logs where workspace_id = $1 and actor_user_id = $2 order by action', [workspaceId, userId]);
+    const actions = rows.map(({ action }) => action);
+    for (const action of ['workspace.member_invited', 'company_profile.approved', 'company_profiles.update']) assert.ok(actions.includes(action));
   });
 });

@@ -4,17 +4,20 @@ const nonEmptyText = z.string().trim().min(1);
 const textList = z.array(nonEmptyText).default([]);
 const score = z.number().min(0).max(100);
 
-export const companyProfileSchema = z
-  .strictObject({
-    websiteUrl: z
-      .string()
-      .trim()
-      .regex(/^https?:\/\/[^\s]+$/i)
-      .pipe(z.url({ protocol: /^https?$/ })),
-    summary: nonEmptyText,
-    targetMarkets: textList,
-    capabilities: textList,
-    opportunities: textList,
+export const companyProfileFieldsSchema = z.strictObject({
+  websiteUrl: z
+    .string()
+    .trim()
+    .regex(/^https?:\/\/[^\s]+$/i)
+    .pipe(z.url({ protocol: /^https?$/ })),
+  summary: nonEmptyText,
+  targetMarkets: textList,
+  capabilities: textList,
+  opportunities: textList,
+});
+
+export const companyProfileSchema = companyProfileFieldsSchema
+  .extend({
     approvedBy: z.uuid().nullable().default(null),
     approvedAt: z.iso.datetime({ offset: true }).nullable().default(null),
   })
