@@ -10,6 +10,7 @@ const migrations = [
   '0004_phase4_research_and_quotas.sql',
   '0005_phase5_crm_and_approvals.sql',
   '0006_phase6_outreach_and_sales.sql',
+  '0007_workspace_onboarding.sql',
 ];
 
 const workspaceTables = [
@@ -39,7 +40,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0006', async (t) => {
+test('Supabase database migrations 0001–0007', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -147,5 +148,38 @@ test('Supabase database migrations 0001–0006', async (t) => {
         content_hash, approved_snapshot_hash, email_approved, status, send_key
       from public.email_drafts_and_queue where id = $1
     `, [workspaceA.outreach_id]), { code: '23505' });
+  });
+
+  const createWorkspaceSql = 'select public.create_workspace_with_founder($1, $2, $3, $4) as result';
+
+  await t.test('only the service role can provision a workspace with its Founder and audit event', async () => {
+    const args = ['Onboarding fixture', 'onboarding-fixture', workspaceA.user_id, 'founder@example.test'];
+    await assert.rejects(asAuthenticated(db, workspaceA.user_id, (tx) => tx.query(createWorkspaceSql, args)),
+      { code: '42501' });
+
+    const created = await db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      const { rows } = await tx.query(createWorkspaceSql, args);
+      return rows[0].result;
+    });
+    assert.deepEqual(created.membership, {
+      id: created.membership.id, workspaceId: created.workspace.id, userId: workspaceA.user_id,
+      role: 'Founder', status: 'active',
+    });
+    const { rows } = await db.query(`select actor_user_id, actor_role, action, entity_id from public.audit_logs
+      where workspace_id = $1`, [created.workspace.id]);
+    assert.deepEqual(rows, [{
+      actor_user_id: workspaceA.user_id, actor_role: 'Founder', action: 'workspace.created', entity_id: created.workspace.id,
+    }]);
+  });
+
+  await t.test('a failed Founder insert rolls back workspace provisioning', async () => {
+    await assert.rejects(db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      return tx.query(createWorkspaceSql,
+        ['Rollback fixture', 'rollback-fixture', 'ffffffff-ffff-4fff-8fff-ffffffffffff', 'missing@example.test']);
+    }), { code: '23503' });
+    const { rows } = await db.query("select id from public.workspaces where slug = 'rollback-fixture'");
+    assert.deepEqual(rows, []);
   });
 });
