@@ -1,5 +1,6 @@
 import { roleSchema, teamMemberCreateSchema, type Role } from '@kodnexus/shared';
 import { createMiddleware } from 'hono/factory';
+import { createUserSupabaseClient, isSupabaseConfigured, type SupabaseEnv } from '../lib/supabase.js';
 
 type VerifiedActor = {
   actorId: string;
@@ -7,9 +8,11 @@ type VerifiedActor = {
   role: Role;
 };
 
-type RoleContext = VerifiedActor | { role: 'Viewer'; actorId?: never; workspaceId?: never };
+type RoleContext = (VerifiedActor & { actorRole: Role }) | {
+  role: 'Viewer'; actorId?: never; workspaceId?: never; actorRole?: never;
+};
 
-export type RoleContextEnv = { Variables: { roleContext: RoleContext } };
+export type RoleContextEnv = { Bindings: SupabaseEnv; Variables: { roleContext: RoleContext } };
 
 /** Resolve the caller from verified credentials and an active membership in the requested workspace. */
 export type ResolveActor = (
@@ -22,13 +25,60 @@ export function parseUuid(value: unknown): string | undefined {
   return result.success ? result.data.toLowerCase() : undefined;
 }
 
+const invalidSession = { status: 401, code: 'UNAUTHORIZED', message: 'A valid Bearer token is required' } as const;
+const forbidden = { status: 403, code: 'FORBIDDEN', message: 'Active workspace membership is required' } as const;
+const unavailable = { status: 503, code: 'AUTH_UNAVAILABLE', message: 'Workspace authentication is unavailable' } as const;
+
+async function verifySupabaseActor(authorization: string, workspaceId: string | undefined, env: SupabaseEnv) {
+  const token = /^Bearer\s+([^\s,]+)$/i.exec(authorization)?.[1];
+  if (!token) return invalidSession;
+
+  try {
+    const client = createUserSupabaseClient(token, env);
+    if (!client) return unavailable;
+
+    const { data, error } = await client.auth.getUser(token);
+    if (error && (error.status === 0 || (error.status ?? 0) >= 500)) return unavailable;
+    const actorId = parseUuid(data.user?.id);
+    if (error || !actorId) return invalidSession;
+    if (!workspaceId) return forbidden;
+
+    const membership = await client.from('workspace_members')
+      .select('role')
+      .eq('workspace_id', workspaceId)
+      .eq('user_id', actorId)
+      .eq('status', 'active')
+      .maybeSingle();
+    if (membership.error) return unavailable;
+
+    const role = roleSchema.safeParse(membership.data?.role);
+    if (!role.success) return forbidden;
+    return { actor: { workspaceId, actorId, role: role.data } };
+  } catch {
+    return unavailable;
+  }
+}
+
 export function roleContext(resolveActor?: ResolveActor) {
   return createMiddleware<RoleContextEnv>(async (c, next) => {
     c.set('roleContext', { role: 'Viewer' });
 
     const workspaceId = parseUuid(c.req.header('x-workspace-id'));
-    if (workspaceId && resolveActor) {
-      const actor = await resolveActor(c.req.raw, workspaceId);
+    const authorization = c.req.header('Authorization');
+    let actor: VerifiedActor | null = null;
+    if (resolveActor && workspaceId) {
+      actor = await resolveActor(c.req.raw, workspaceId);
+    } else if (!resolveActor && authorization !== undefined && isSupabaseConfigured(c.env)) {
+      const result = await verifySupabaseActor(authorization, workspaceId, c.env);
+      if ('status' in result) {
+        const { status, code, message } = result;
+        if (status === 401) c.header('WWW-Authenticate', 'Bearer');
+        return c.json({ error: { code, message } }, status);
+      }
+      actor = result.actor;
+    }
+
+    if (workspaceId && actor) {
       const actorId = parseUuid(actor?.actorId);
       const role = roleSchema.safeParse(actor?.role);
       const claimedActorId = c.req.header('x-actor-id');
@@ -42,7 +92,7 @@ export function roleContext(resolveActor?: ResolveActor) {
         (claimedActorId === undefined || parseUuid(claimedActorId) === actorId) &&
         (claimedRole === undefined || claimedRole === role.data)
       ) {
-        c.set('roleContext', { actorId, workspaceId, role: role.data });
+        c.set('roleContext', { actorId, workspaceId, role: role.data, actorRole: role.data });
       }
     }
 
