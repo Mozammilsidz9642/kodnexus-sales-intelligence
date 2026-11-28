@@ -4,3 +4,4 @@ export * from './company-intelligence.js';
 export * from './discovery-jobs.js';
 export * from './research-verification.js';
 export * from './crm-approvals.js';
+export * from './outreach-sales.js';
