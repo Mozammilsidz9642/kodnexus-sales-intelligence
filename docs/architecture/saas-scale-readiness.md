@@ -1,0 +1,18 @@
+# SaaS Scale Readiness
+
+Phase 9 uses realized revenue and measured operating demand to decide when to add paid capacity. The internal launch targets zero spend within verified infrastructure and provider limits. Record the applicable terms, quotas, expected workload, and approval before committing to an integration. [Development roadmap](../roadmap/development-roadmap.md) · [Feasibility register](../feasibility-register.md) · [Deployment readiness](../deployment/deployment-readiness.md)
+
+## Expansion stages
+
+| Stage | What changes | Gate to proceed |
+| --- | --- | --- |
+| Zero-cost internal launch | Keep one internal workspace on the verified Supabase and Cloudflare footprint. Use the Node.js worker in bounded batches and apply the free plan limits to operations that would increase usage. | Confirm the account limits and the manual provider and scheduling gates. Measure usage, queue age, and batch runtime before increasing capacity. |
+| Dedicated VPS worker | Move the same Node.js worker to a dedicated host and keep durable job state in Supabase. Preserve atomic claims, checkpoints, manual and quota pauses, and idempotent retries. | Recurring revenue covers the host and operating costs. Sustained backlog or batch runtime justifies the move. Verify recovery from an interrupted run during cutover. [Worker portability](worker-portability.md) |
+| Managed queue and billing hooks | Evaluate managed queue capacity when measured load justifies it. Add server-owned entitlements and metering before adding any external billing hooks. Verify idempotent job handling and replay-safe entitlement updates. | Record verified costs and terms in the feasibility register. Confirm recurring revenue covers the new costs and test queue recovery, quota enforcement, and entitlement activation and revocation in staging. |
+| Multi-tenant onboarding and export | Provision workspaces with scoped memberships, apply usage limits, and gate data exports by workspace and an authorized role. Audit export requests and downloads. Use short-lived download access and apply the workspace retention policy. | Test isolation across onboarding, workspace access, and export jobs with distinct tenants. Verify that an account in one workspace cannot request or download data from another. Review applicable data handling and outreach requirements before onboarding external tenants. |
+
+## Plan and metering contract
+
+The shared evaluator defaults to `free`. The initial internal caps are one active workspace, five active seats, 100 leads discovered per month, and 25 emails sent per month. These are application ceilings. Discovery and outreach also remain subject to lower provider quotas, workspace settings, and the existing sending guards. Activate a selected `growth` or `enterprise` tier only when trusted server state records `paidPlanActive` or an explicit `revenueFundedOverride`. An activated paid tier uses the free ceilings until an operator configures paid limits. The evaluator runs without a billing service. [Shared plan policy](../../packages/shared/src/saas-readiness.ts) · [Security blueprint](../security/security-blueprint.md)
+
+When wiring metering, count active workspaces against the account or internal deployment allowance and count seats and monthly activity per workspace. Evaluate projected totals after the proposed operation. Allow totals at the cap and deny increments that would exceed it. Use a consistent UTC calendar month for monthly counters and reserve capacity atomically for concurrent operations. Use deduplicated lead records and confirmed dispatches as metering events, with dispatch reservations counted toward projected usage while in flight. Keep entitlement flags, limits, and counters in trusted server state.
