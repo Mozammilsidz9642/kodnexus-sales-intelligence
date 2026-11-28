@@ -7,6 +7,7 @@ import { createCrmRoutes } from './routes/crm.js';
 import { createDiscoveryRoutes } from './routes/discovery.js';
 import { createFoundationRoutes, type FoundationOptions } from './routes/foundation.js';
 import { health } from './routes/health.js';
+import { createOutreachRoutes } from './routes/outreach.js';
 import { createResearchRoutes } from './routes/research.js';
 
 export function createApp(options: FoundationOptions & CompanyIntelligenceOptions = {}) {
@@ -16,7 +17,8 @@ export function createApp(options: FoundationOptions & CompanyIntelligenceOption
     .route('/api/v1', createCompanyIntelligenceRoutes(options))
     .route('/api/v1', createDiscoveryRoutes(options.resolveActor))
     .route('/api/v1', createResearchRoutes(options.resolveActor))
-    .route('/api/v1', createCrmRoutes(options.resolveActor));
+    .route('/api/v1', createCrmRoutes(options.resolveActor))
+    .route('/api/v1', createOutreachRoutes(options.resolveActor));
 }
 
 export const app = createApp();
