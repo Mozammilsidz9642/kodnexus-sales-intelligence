@@ -49,6 +49,47 @@ button:enabled, select:enabled { cursor: pointer; }
 button:disabled, select:disabled, fieldset:disabled { cursor: not-allowed; }
 :focus-visible { outline: 2px solid #798cff; outline-offset: 3px; }
 
+.auth-gate {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color-scheme: dark;
+  background: #111626;
+  color: #eef2ff;
+  --primary: #5367f0;
+  --primary-hover: #475bdb;
+  --ink: #eef2ff;
+  --line: #303a55;
+  --surface: #191f33;
+  --subtle: #232c47;
+}
+
+.auth-card {
+  display: grid;
+  gap: 16px;
+  width: min(100%, 420px);
+  padding: clamp(20px, 6vw, 36px);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+}
+
+.auth-brand { color: #bac6ff; font-size: 0.875rem; }
+.auth-card h1 { font-size: 1.75rem; font-weight: 700; }
+.auth-form, .auth-form label { display: grid; gap: 8px; }
+.auth-form { gap: 16px; }
+.auth-form input, .workspace-switcher select {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+  color: var(--ink);
+}
+.auth-card [role="alert"], .auth-error { color: #ffc1cf; }
+.auth-error { background: #462938; padding: 12px 20px; }
+.workspace-switcher { display: flex; gap: 12px; align-items: center; padding: 12px 20px; }
+
 .workspace-shell {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);

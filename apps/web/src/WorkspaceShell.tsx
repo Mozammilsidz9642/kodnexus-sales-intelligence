@@ -16,6 +16,7 @@ import {
   UsersRound,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import type { WorkspaceSession } from './components/AuthWorkspaceGate.js';
 
 const views = [
   { name: 'Overview', icon: LayoutDashboard },
@@ -36,7 +37,8 @@ type Props = {
   view: View;
   onViewChange: (view: View) => void;
   role: Role;
-  onRoleChange: (role: Role) => void;
+  onRoleChange?: (role: Role) => void;
+  live?: { session: WorkspaceSession; name: string; signOut: () => void };
   collapsed: boolean;
   onCollapse: () => void;
   theme: Theme;
@@ -49,6 +51,7 @@ export function WorkspaceShell({
   onViewChange,
   role,
   onRoleChange,
+  live,
   collapsed,
   onCollapse,
   theme,
@@ -70,7 +73,7 @@ export function WorkspaceShell({
         </div>
         <nav id="workspace-navigation" aria-label="Workspace navigation">
           <p className="nav-label sidebar-text">Workspace</p>
-          {views.map(({ name, icon: Icon }) => (
+          {views.filter(({ name }) => !live || name === 'Overview').map(({ name, icon: Icon }) => (
             <button
               key={name}
               type="button"
@@ -88,8 +91,8 @@ export function WorkspaceShell({
         <div className="sidebar-footer">
           <span className="workspace-avatar" aria-hidden="true">K</span>
           <div className="sidebar-text">
-            <strong>Kodnexus Workspace</strong>
-            <small>Internal workspace</small>
+            <strong>{live?.name ?? 'Kodnexus Workspace'}</strong>
+            <small>{live ? 'Live workspace' : 'Internal workspace'}</small>
           </div>
         </div>
       </aside>
@@ -110,19 +113,24 @@ export function WorkspaceShell({
             <span className="topbar-crumb"><span>Workspace</span><span aria-hidden="true">/</span>{view}</span>
           </div>
           <div className="topbar-controls">
-            <label className="role-control">
+            {live ? (
+              <>
+                <span className="role-control">{live.session.actorRole}</span>
+                <button type="button" className="button button-quiet" onClick={live.signOut}>Sign Out</button>
+              </>
+            ) : <label className="role-control">
               <span>Preview as</span>
               <span className="select-wrap">
                 <select
                   aria-label="Preview role"
                   value={role}
-                  onChange={(event) => onRoleChange(roleSchema.parse(event.target.value))}
+                  onChange={(event) => onRoleChange?.(roleSchema.parse(event.target.value))}
                 >
                   {ROLES.map((option) => <option key={option}>{option}</option>)}
                 </select>
                 <ChevronDown size={15} aria-hidden="true" />
               </span>
-            </label>
+            </label>}
             <button
               type="button"
               className="icon-button theme-button"

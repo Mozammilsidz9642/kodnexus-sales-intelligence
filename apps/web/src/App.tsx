@@ -10,6 +10,8 @@ import { TeamView } from './TeamView.js';
 import { WorkspaceShell, type Theme, type View } from './WorkspaceShell.js';
 import { AdminPanel, AuditLog, Overview } from './WorkspaceViews.js';
 import { initialWorkspace, workspaceReducer } from './workspace.js';
+import { AuthWorkspaceGate, type WorkspaceSession } from './components/AuthWorkspaceGate.js';
+import { getBrowserSupabaseClient, isWebSupabaseConfigured } from './lib/supabase.js';
 
 const themeKey = 'kodnexus_web_theme';
 
@@ -22,6 +24,49 @@ function readTheme(): Theme {
 }
 
 export default function App() {
+  const [localPreview, setLocalPreview] = useState(false);
+  const client = !localPreview && isWebSupabaseConfigured() ? getBrowserSupabaseClient() : null;
+
+  if (!client) return <PreviewWorkspace />;
+  return (
+    <AuthWorkspaceGate client={client} onPreview={() => setLocalPreview(true)}>
+      {(session, name, signOut) => <LiveWorkspace key={session.workspaceId} session={session} name={name} signOut={signOut} />}
+    </AuthWorkspaceGate>
+  );
+}
+
+function LiveWorkspace({ session, name, signOut }: {
+  session: WorkspaceSession; name: string; signOut: () => void;
+}) {
+  const [theme, setTheme] = useState<Theme>('dark');
+  const [collapsed, setCollapsed] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    return () => { delete document.documentElement.dataset.theme; };
+  }, [theme]);
+
+  return (
+    <WorkspaceShell
+      view="Overview"
+      onViewChange={() => {}}
+      role={session.actorRole}
+      live={{ session, name, signOut }}
+      collapsed={collapsed}
+      onCollapse={() => setCollapsed((current) => !current)}
+      theme={theme}
+      onThemeChange={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
+    >
+      <div className="page-heading"><h1>{name}</h1><p>Your workspace is ready.</p></div>
+      <section className="panel">
+        <div className="panel-heading"><h2>Workspace access</h2></div>
+        <p>Signed in as {session.actorRole}. Live access is available for workspace onboarding.</p>
+      </section>
+    </WorkspaceShell>
+  );
+}
+
+function PreviewWorkspace() {
   const [theme, setTheme] = useState(readTheme);
   const [collapsed, setCollapsed] = useState(false);
   const [view, setView] = useState<View>('Overview');
