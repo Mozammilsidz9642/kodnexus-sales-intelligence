@@ -17,7 +17,7 @@ export function createDiscoveryRoutes(resolveActor?: ResolveActor) {
 
   routes.get('/discovery', withRole, requireLiveWorkspace, readPipeline({
     sources: { table: 'data_sources', columns: sourceColumns },
-    jobs: { table: 'discovery_jobs', newestBy: 'updated_at', columns: 'id,campaign_id,status,current_stage,progress_pct,is_paused_manually,error_message' },
+    jobs: { table: 'discovery_jobs', newestBy: 'updated_at', columns: 'id,campaign_id,status,current_stage,progress_pct,is_paused_manually,error_message,next_attempt_at' },
     campaigns: { table: 'campaigns', columns: 'id,name,status,icp_id,offering_id,discovery_mode,is_paused_manually' },
     leads: leadRead,
   }));
@@ -35,7 +35,7 @@ export function createDiscoveryRoutes(resolveActor?: ResolveActor) {
     const client = c.var.liveClient!;
     const workspaceId = c.var.roleContext.workspaceId!;
     const [campaign, settings, sources] = await Promise.all([
-      client.from('campaigns').select('id,icp_id,offering_id,discovery_mode,status,is_paused_manually')
+      client.from('campaigns').select('id,icp_id,offering_id,discovery_mode,status,is_paused_manually,daily_target')
         .eq('workspace_id', workspaceId).eq('id', campaignId).maybeSingle(),
       client.from('workspaces').select('exclude_india_default').eq('id', workspaceId).maybeSingle(),
       client.from('data_sources').select(sourceColumns).eq('workspace_id', workspaceId),
@@ -66,7 +66,7 @@ export function createDiscoveryRoutes(resolveActor?: ResolveActor) {
       trigger_type: 'manual', config_snapshot_json: { ...filters.data, excludeIndia: eligibility.excludeIndia,
         excludeIndiaDefault: settings.data.exclude_india_default, countries: eligibility.effectiveCountries,
         usableSources: eligibility.usableSources, discoveryMode: campaign.data.discovery_mode,
-        icpId: campaign.data.icp_id, offeringId: campaign.data.offering_id } }).select('id').maybeSingle();
+        icpId: campaign.data.icp_id, offeringId: campaign.data.offering_id, dailyTarget: campaign.data.daily_target } }).select('id').maybeSingle();
     if (result.error || !result.data) return databaseFailure(c, result.error);
     return c.json({ data: result.data }, 201);
   });

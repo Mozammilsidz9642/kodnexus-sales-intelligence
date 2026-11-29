@@ -36,8 +36,13 @@ function PipelinePage({ title, description, state, children }: {
   </>;
 }
 
+function hasActiveDiscoveryJobs(data: Rows) {
+  return rowsFor(data, 'jobs').some((job) => job.status === 'running' ||
+    ((job.status === 'queued' || (job.status === 'paused' && Boolean(job.next_attempt_at))) && !job.is_paused_manually));
+}
+
 export function LiveDiscovery({ session, onManageCampaigns }: ViewProps & { onManageCampaigns: () => void }) {
-  const state = useLiveData<Rows>(session, 'discovery');
+  const state = useLiveData<Rows>(session, 'discovery', hasActiveDiscoveryJobs);
   const operator = canWrite(session.actorRole);
   return <PipelinePage title="Lead Discovery" description="Manage sources and queue discovery using saved campaign filters." state={state}>
     {(data) => {
@@ -46,7 +51,7 @@ export function LiveDiscovery({ session, onManageCampaigns }: ViewProps & { onMa
       const jobs = rowsFor(data, 'jobs');
       return <div className="live-pipeline-grid">
         <section className="panel live-pipeline-panel" aria-label="Discovery jobs">
-          <div className="panel-heading"><h2>Discovery jobs</h2></div>
+          <div className="panel-heading"><h2>Discovery jobs</h2><button type="button" className="button button-quiet" onClick={state.reload}>Refresh</button></div>
           <p>Jobs use the campaign’s saved ICP, active offering, and enabled sources.</p>
           {!eligible.length && <button className="button button-quiet" type="button" onClick={onManageCampaigns}>Manage campaigns</button>}
           <PipelineForm fields={[link('campaignId', 'Active campaign', rowChoices(eligible, 'name'))]}
@@ -54,7 +59,9 @@ export function LiveDiscovery({ session, onManageCampaigns }: ViewProps & { onMa
             onSave={(values) => state.save('POST', 'jobs', values)} />
           {jobs.length === 0 ? <p className="panel-message">No discovery jobs yet.</p> : <ul className="live-pipeline-list">
             {jobs.map((job) => <li key={job.id}><div><strong>{String(campaigns.find((row) => row.id === job.campaign_id)?.name ?? 'Discovery job')}</strong>
-              <p>{String(job.status)} · {String(job.progress_pct)}%{job.is_paused_manually ? ' · Pause requested' : ''}</p></div>
+              <p>{String(job.status)} · {String(job.progress_pct)}%{job.is_paused_manually ? ' · Pause requested' : ''}</p>
+              {typeof job.current_stage === 'string' && job.current_stage !== job.status && <p>{job.current_stage.replaceAll('_', ' ')}</p>}</div>
+              {typeof job.error_message === 'string' && <p>{job.error_message}</p>}
               {operator && ['queued', 'running', 'paused'].includes(String(job.status)) && <button type="button" className="button button-quiet" onClick={() => {
                 void state.save('PATCH', `jobs/${job.id}`, { isPausedManually: !job.is_paused_manually });
               }}>{job.is_paused_manually ? 'Clear pause request' : 'Request pause'}</button>}

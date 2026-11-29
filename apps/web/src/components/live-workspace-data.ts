@@ -14,12 +14,13 @@ async function requestWorkspace<T>(session: Pick<WorkspaceSession, 'accessToken'
   return payload.data as T;
 }
 
-export function useLiveData<T>(session: WorkspaceSession, resource: Resource) {
+export function useLiveData<T>(session: WorkspaceSession, resource: Resource, pollWhile?: (data: T) => boolean) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const writing = useRef(false);
+  const polls = useRef(0);
   const { workspaceId, accessToken, actorId, actorRole } = session;
 
   useEffect(() => {
@@ -35,6 +36,15 @@ export function useLiveData<T>(session: WorkspaceSession, resource: Resource) {
     return () => abort.abort();
   }, [workspaceId, accessToken, actorId, actorRole, resource, revision]);
 
+  useEffect(() => {
+    if (data === undefined || !pollWhile?.(data) || busy || polls.current >= 30) return;
+    const timer = window.setTimeout(() => {
+      polls.current++;
+      setRevision((value) => value + 1);
+    }, 4_000);
+    return () => window.clearTimeout(timer);
+  }, [data, busy, pollWhile]);
+
   async function save(method: string, path: string, body?: unknown) {
     if (writing.current) return false;
     writing.current = true;
@@ -42,6 +52,7 @@ export function useLiveData<T>(session: WorkspaceSession, resource: Resource) {
     setError('');
     try {
       await requestWorkspace(session, `${resource}/${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+      polls.current = 0;
       try {
         setData(await requestWorkspace<T>(session, resource));
       } catch {
@@ -58,5 +69,5 @@ export function useLiveData<T>(session: WorkspaceSession, resource: Resource) {
     }
   }
 
-  return { data, error, busy, save, reload: () => { setError(''); setRevision((value) => value + 1); } };
+  return { data, error, busy, save, reload: () => { polls.current = 0; setError(''); setRevision((value) => value + 1); } };
 }

@@ -5,13 +5,14 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "run:batch": "tsc --target ES2022 --module NodeNext --strict --skipLibCheck --noEmitOnError --rootDir ../.. --outDir dist/batch src/cli.ts && node dist/batch/apps/worker/src/cli.js"
+    "run:batch": "tsx src/cli.ts"
   },
   "dependencies": {
     "@kodnexus/shared": "*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "tsx": "^4.23.15",
     "typescript": "~5.9.3",
     "vitest": "^4.1.0"
   }

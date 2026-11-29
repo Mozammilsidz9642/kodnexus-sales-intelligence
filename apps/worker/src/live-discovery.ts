@@ -1,0 +1,90 @@
+import { createHash } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { companiesHouseSicCodes, DiscoveryError, fetchCompaniesHousePage } from './companies-house.js';
+import { normalizeDomain } from './dedup.js';
+
+type Rpc = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+
+export function createDiscoveryRpc(projectUrl: string, serviceKey: string, fetcher = fetch): Rpc {
+  const origin = new URL(projectUrl);
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname);
+  if (origin.username || origin.password || (origin.protocol !== 'https:' && !(local && origin.protocol === 'http:'))) {
+    throw new Error('Invalid Supabase project URL');
+  }
+  if (!serviceKey.startsWith('sb_secret_') && !serviceKey.startsWith('eyJ')) {
+    throw new Error('A Supabase server key is required');
+  }
+  return async (name, args) => {
+    let response: Response;
+    try {
+      response = await fetcher(new URL(`/rest/v1/rpc/${name}`, origin), { method: 'POST',
+        headers: { apikey: serviceKey, 'Content-Type': 'application/json',
+          ...(serviceKey.startsWith('eyJ') ? { Authorization: `Bearer ${serviceKey}` } : {}) },
+        body: JSON.stringify(args), signal: AbortSignal.timeout(20_000), redirect: 'error' });
+    } catch {
+      throw new Error('Discovery database is unavailable');
+    }
+    const data: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      if (data && typeof data === 'object' && 'code' in data && data.code === '40001') throw new StaleLease();
+      throw new Error('Discovery database operation failed');
+    }
+    return record(data);
+  };
+}
+
+class StaleLease extends Error {}
+
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid discovery database response');
+  return value as Record<string, unknown>;
+}
+
+function count(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Invalid discovery counter');
+  return value;
+}
+
+export async function runLiveDiscovery(workspaceId: string, apiKey: string, dependencies: {
+  rpc: Rpc; fetchPage?: typeof fetchCompaniesHousePage; wait?: (ms: number) => Promise<unknown>;
+}) {
+  const { rpc, fetchPage = fetchCompaniesHousePage, wait = sleep } = dependencies;
+  const claim = await rpc('claim_discovery_work', { scope_id: workspaceId });
+  if (claim.state !== 'running') return claim;
+  if (typeof claim.jobId !== 'string' || typeof claim.leaseToken !== 'string') throw new Error('Invalid discovery lease');
+  const lease = { scope_id: workspaceId, target_job_id: claim.jobId, token: claim.leaseToken, expected_revision: count(claim.revision) };
+  const credentialHash = createHash('sha256').update(apiKey).digest('hex');
+  let checkpoint = record(claim.checkpoint);
+  try {
+    const sicCodes = companiesHouseSicCodes(record(claim.snapshot));
+    for (let page = 0; page < 3; page++) {
+      let reservation = await rpc('reserve_discovery_request', { ...lease, credential_hash: credentialHash });
+      for (let retry = 0; reservation.state === 'wait' && retry < 5; retry++) {
+        const delay = count(reservation.waitMs);
+        if (delay > 2_000) throw new Error('Invalid discovery pacing delay');
+        await wait(delay);
+        reservation = await rpc('reserve_discovery_request', { ...lease, credential_hash: credentialHash });
+      }
+      if (reservation.state === 'wait') throw new DiscoveryError('provider_unavailable', 15);
+      if (reservation.state !== 'reserved') return reservation;
+      lease.expected_revision = count(reservation.revision);
+      const result = await fetchPage(apiKey, count(checkpoint.offset ?? 0), sicCodes);
+      const candidates = result.candidates.map((candidate) => ({ ...candidate, normalizedDomain: normalizeDomain(candidate.websiteUrl) }));
+      const saved = await rpc('persist_discovery_page', { ...lease, candidates, scanned: result.scanned, exhausted: result.exhausted });
+      if (saved.state !== 'running') return saved;
+      lease.expected_revision = count(saved.revision);
+      checkpoint = record(saved.checkpoint);
+    }
+    throw new Error('Unexpected page limit response');
+  } catch (error) {
+    if (error instanceof StaleLease) return { state: 'stale_lease' };
+    const failure = error instanceof DiscoveryError ? error : new DiscoveryError('worker_error', 15);
+    try {
+      return await rpc('fail_discovery_attempt', { ...lease, credential_hash: credentialHash, reason_code: failure.reason,
+        retry_seconds: failure.retrySeconds, rate_limited: failure.reason === 'provider_rate_limited' });
+    } catch (recordError) {
+      if (recordError instanceof StaleLease) return { state: 'stale_lease' };
+      throw recordError;
+    }
+  }
+}

@@ -13,6 +13,7 @@ const migrations = [
   '0007_workspace_onboarding.sql',
   '0008_live_workspace_audit.sql',
   '0009_live_pipeline_persistence.sql',
+  '0010_discovery_worker_leases.sql',
 ];
 
 const workspaceTables = [
@@ -42,7 +43,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0009', async (t) => {
+test('Supabase database migrations 0001–0010', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -271,6 +272,135 @@ test('Supabase database migrations 0001–0009', async (t) => {
     const { rows: audits } = await db.query('select action from public.audit_logs where workspace_id = $1 and actor_user_id = $2', [workspaceId, userId]);
     for (const action of ['discovery_jobs.insert', 'company_research_findings.insert', 'lead_contacts.insert', 'deals.insert']) {
       assert.ok(audits.some((entry) => entry.action === action), action);
+    }
+  });
+  await t.test('Companies House leases fence claims, resume from checkpoints, and deduplicate with workspace provenance', async () => {
+    const [a, b] = await Promise.all([workspaceA, workspaceB].map(async (workspace) => {
+      const id = workspace.workspace_id;
+      await db.query("update public.campaigns set status = 'Active' where id = $1", [workspace.campaign_id]);
+      await db.query("update public.discovery_jobs set status = 'completed' where workspace_id = $1", [id]);
+      await db.query("insert into public.data_sources (workspace_id, provider_key, name, geo_scope, is_enabled, quota_limit) values ($1, 'companies_house', 'Registry fixture', array['United Kingdom'], true, 5)", [id]);
+      const { rows: [campaign] } = await db.query('select icp_id, offering_id from public.campaigns where id = $1', [workspace.campaign_id]);
+      await db.query("update public.icp_profiles set filters_json = filters_json || '{\"countries\":[\"United Kingdom\"]}' where id = $1", [campaign.icp_id]);
+      const config = { icpId: campaign.icp_id, offeringId: campaign.offering_id, excludeIndiaDefault: true, excludeIndia: true,
+        countries: ['United Kingdom'], usableSources: [{ providerKey: 'companies_house', countries: ['United Kingdom'] }] };
+      const { rows: [job] } = await asAuthenticated(db, workspace.user_id, (tx) => tx.query(
+        "insert into public.discovery_jobs (workspace_id, campaign_id, trigger_type, config_snapshot_json) values ($1, $2, 'manual', $3) returning id",
+        [id, workspace.campaign_id, config]));
+      return { ...workspace, id, job: job.id };
+    }));
+
+    const rpc = (name, args) => db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      const placeholders = args.map((_, index) => '$' + (index + 1)).join(',');
+      const { rows: [{ result }] } = await tx.query('select public.' + name + '(' + placeholders + ') as result', args);
+      return result;
+    });
+    const claim = (workspace) => rpc('claim_discovery_work', [workspace.id]);
+    const lease = (workspace, result) => [workspace.id, workspace.job, result.leaseToken, result.revision];
+    const key = 'a'.repeat(64);
+    await assert.rejects(asAuthenticated(db, a.user_id, (tx) => tx.query('select public.claim_discovery_work($1)', [a.id])), { code: '42501' });
+    const claims = await Promise.all([claim(a), claim(a)]);
+    assert.deepEqual(claims.map(({ state }) => state).sort(), ['idle', 'running']);
+    const first = claims.find(({ state }) => state === 'running');
+    const reserved = await rpc('reserve_discovery_request', [...lease(a, first), key]);
+    assert.equal(reserved.state, 'reserved');
+    assert.equal((await db.query("select quota_used from public.data_sources where workspace_id = $1 and provider_key = 'companies_house'", [a.id])).rows[0].quota_used, 1);
+    const other = await claim(b);
+    const pace = await rpc('reserve_discovery_request', [...lease(b, other), key]);
+    assert.equal(pace.state, 'wait');
+    const candidates = [{ externalId: '00000123', companyName: 'Registry fixture', websiteUrl: null, sicCodes: ['62012'] },
+      { externalId: '00000124', companyName: 'Registry domain match', websiteUrl: 'https://shared.example.test', normalizedDomain: 'shared.example.test' }];
+    const writePage = (workspace, result, items, exhausted) => rpc('persist_discovery_page',
+      [...lease(workspace, result), JSON.stringify(items), items.length, exhausted]);
+    const page = await writePage(a, { ...first, revision: reserved.revision }, candidates, false);
+    assert.deepEqual(page.checkpoint, { pages: 1, offset: 2, imported: 1, matched: 1 });
+    const readJob = (workspace) => db.query('select * from public.discovery_jobs where id = $1', [workspace.job]).then(({ rows }) => rows[0]);
+    assert.ok(Number((await readJob(a)).progress_pct) < 100);
+
+    await db.query("update public.discovery_jobs set lease_expires_at = clock_timestamp() - interval '1 second' where id = $1", [a.job]);
+    assert.equal((await claim(a)).state, 'queued');
+    assert.equal((await claim(a)).state, 'idle');
+    assert.ok((await readJob(a)).next_attempt_at);
+    await db.query("update public.discovery_jobs set next_attempt_at = clock_timestamp() - interval '1 second' where id = $1", [a.job]);
+    const recovered = await claim(a);
+    assert.notEqual(recovered.leaseToken, first.leaseToken);
+    assert.deepEqual(recovered.checkpoint, page.checkpoint);
+    await assert.rejects(rpc('reserve_discovery_request', [...lease(a, { ...first, revision: page.revision }), key]), { code: '40001' });
+    await db.query("update kodnexus_private.discovery_provider_pacing set next_request_at = clock_timestamp() - interval '1 second'");
+    const newReservation = await rpc('reserve_discovery_request', [...lease(a, recovered), key]);
+    const finished = await writePage(a, { ...recovered, revision: newReservation.revision }, candidates, true);
+    assert.deepEqual(finished.checkpoint, { pages: 2, offset: 4, imported: 1, matched: 3 });
+    assert.equal(Number((await readJob(a)).progress_pct), 100);
+
+    const records = await asAuthenticated(db, a.user_id, (tx) => tx.query(
+      `select r.external_id, r.lead_id, l.company_name, l.website_url, l.pipeline_stage, l.legal_eligibility,
+        (select count(*)::integer from public.lead_contacts c where c.lead_id = l.id) as contacts
+       from public.lead_source_records r join public.leads l on l.id = r.lead_id order by external_id`));
+    assert.equal(records.rows.length, 2);
+    assert.deepEqual(records.rows[0], { external_id: '00000123', lead_id: records.rows[0].lead_id, company_name: 'Registry fixture',
+      website_url: null, pipeline_stage: 'Contact Pending', legal_eligibility: 'Unknown', contacts: 0 });
+    assert.equal(records.rows[1].lead_id, a.lead_id);
+    assert.equal(records.rows[1].company_name, 'Lead fixture');
+    assert.equal((await asAuthenticated(db, b.user_id, (tx) => tx.query('select * from public.lead_source_records'))).rows.length, 0);
+    await assert.rejects(asAuthenticated(db, a.user_id, (tx) => tx.query("update public.lead_source_records set source_url = 'https://invalid.example'")), { code: '42501' });
+    await assert.rejects(db.query("insert into public.lead_source_records (workspace_id, lead_id, provider_key, external_id) values ($1,$2,'companies_house','00000125')",
+      [a.id, b.lead_id]), { code: '23503' });
+
+    const pause = (value) => asAuthenticated(db, b.user_id, (tx) => tx.query(
+      'update public.discovery_jobs set is_paused_manually = $1 where id = $2', [value, b.job]));
+    await pause(true);
+    assert.equal((await rpc('reserve_discovery_request', [...lease(b, other), key])).state, 'paused');
+    await db.query('update public.campaigns set is_paused_manually = true where id = $1', [b.campaign_id]);
+    await pause(false);
+    assert.equal((await readJob(b)).status, 'paused');
+    assert.equal((await claim(b)).state, 'idle');
+    await db.query('update public.campaigns set is_paused_manually = false where id = $1', [b.campaign_id]);
+    const resumed = await claim(b);
+    assert.equal(resumed.state, 'running');
+    await db.query("update kodnexus_private.discovery_provider_pacing set next_request_at = clock_timestamp() - interval '1 second'");
+    const otherReservation = await rpc('reserve_discovery_request', [...lease(b, resumed), key]);
+    const retried = await rpc('fail_discovery_attempt', [...lease(b, { ...resumed, revision: otherReservation.revision }), key, 'provider_rate_limited', 60, true]);
+    assert.equal(retried.state, 'queued');
+    assert.equal((await claim(b)).state, 'idle');
+    await db.query("update public.discovery_jobs set next_attempt_at = clock_timestamp() - interval '1 second' where id = $1", [b.job]);
+    const secondAttempt = await claim(b);
+    assert.equal(secondAttempt.state, 'running');
+    assert.equal((await rpc('fail_discovery_attempt', [...lease(b, secondAttempt), key, 'provider_unavailable', 15, false])).state, 'queued');
+    await db.query("update public.discovery_jobs set next_attempt_at = clock_timestamp() - interval '1 second' where id = $1", [b.job]);
+    const lastAttempt = await claim(b);
+    assert.equal(lastAttempt.state, 'running');
+    assert.equal((await rpc('fail_discovery_attempt', [...lease(b, lastAttempt), key, 'provider_unavailable', 15, false])).state, 'failed');
+    assert.equal((await readJob(b)).attempt_count, 3);
+
+    const { rows: [quotaJob] } = await db.query(`insert into public.discovery_jobs (workspace_id, campaign_id, trigger_type, config_snapshot_json)
+      select workspace_id, campaign_id, 'manual', config_snapshot_json from public.discovery_jobs where id = $1 returning id`, [a.job]);
+    const quotaWorkspace = { ...a, job: quotaJob.id };
+    const quotaClaim = await claim(quotaWorkspace);
+    await db.query("update public.data_sources set quota_limit = quota_used where workspace_id = $1 and provider_key = 'companies_house'", [a.id]);
+    await db.query("update kodnexus_private.discovery_provider_pacing set next_request_at = clock_timestamp() - interval '1 second'");
+    assert.equal((await rpc('reserve_discovery_request', [...lease(quotaWorkspace, quotaClaim), key])).state, 'paused');
+    const quotaPause = await readJob(quotaWorkspace);
+    assert.equal(quotaPause.error_message, 'Source quota exhausted');
+    assert.equal(quotaPause.lease_token, null);
+    await db.query("update public.discovery_jobs set next_attempt_at = clock_timestamp() - interval '1 second' where id = $1", [quotaJob.id]);
+    assert.equal((await claim(quotaWorkspace)).state, 'idle');
+    await db.query("update public.data_sources set quota_limit = quota_used + 1 where workspace_id = $1 and provider_key = 'companies_house'", [a.id]);
+    const quotaResumed = await claim(quotaWorkspace);
+    const quotaReserved = { ...quotaResumed, ...await rpc('reserve_discovery_request', [...lease(quotaWorkspace, quotaResumed), key]) };
+    await assert.rejects(writePage(quotaWorkspace, quotaReserved, [
+      { externalId: '00000199', companyName: 'Rolled back fixture' }, { externalId: 200, companyName: 'Invalid registry ID' },
+    ], true), { code: '23514' });
+    assert.deepEqual((await readJob(quotaWorkspace)).checkpoint_json, {});
+    assert.equal((await db.query("select count(*)::integer as total from public.lead_source_records where external_id = '00000199'")).rows[0].total, 0);
+
+    const { rows: audits } = await db.query("select action, metadata_json from public.audit_logs where action like 'discovery.worker.%'");
+    assert.deepEqual([...new Set(audits.map(({ action }) => action.split('.').at(-1)))].sort(),
+      ['claim', 'completed', 'failed', 'page_persisted', 'paused', 'retried']);
+    for (const { metadata_json: metadata } of audits) {
+      assert.ok(metadata.jobId && metadata.campaignId);
+      assert.equal(metadata.provider, 'companies_house');
+      assert.equal(typeof metadata.imported, 'number');
     }
   });
 });
