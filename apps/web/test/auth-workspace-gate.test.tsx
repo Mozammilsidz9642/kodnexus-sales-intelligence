@@ -89,20 +89,44 @@ describe('workspace authentication gate', () => {
     expect(container.querySelector('[aria-label="Preview role"]')).toBeNull();
     expect(container.textContent).toContain('Signed in as Founder');
     expect(container.textContent).toContain('Live Supabase');
-    fetchWorkspaces.mockImplementation((url: string) => Promise.resolve(Response.json({ data:
-      url.endsWith('/foundation') ? { members: [], audit: [], settings: {
-        excludeIndiaDefault: true, dailySendCap: 0, emergencyKillSwitch: false,
-      } } : { profile: null, offerings: [], icps: [], campaigns: [] },
-    })));
+    const pipelineLead = { id: '00000000-0000-4000-8000-000000000010', company_name: 'Pipeline fixture', pipeline_stage: 'Qualified' };
+    fetchWorkspaces.mockImplementation((url: string) => {
+      const dataByPath: Record<string, object> = {
+        '/api/v1/foundation': { members: [], audit: [], settings: {
+          excludeIndiaDefault: true, dailySendCap: 0, emergencyKillSwitch: false,
+        } },
+        '/api/v1/company-intelligence': { profile: null, offerings: [], icps: [], campaigns: [] },
+        '/api/v1/discovery': { leads: [pipelineLead], sources: [], jobs: [], campaigns: [] },
+        '/api/v1/research': { leads: [pipelineLead], findings: [], contacts: [], quotas: [] },
+        '/api/v1/crm': { leads: [pipelineLead], notes: [], tags: [], approvals: [], activities: [], drafts: [] },
+        '/api/v1/outreach': { leads: [pipelineLead], drafts: [], suppressions: [], tasks: [], meetings: [], deals: [] },
+      };
+      return Promise.resolve(Response.json({ data: dataByPath[url] ?? {} }));
+    });
+    const liveControls: Record<string, string> = {
+      'Lead Discovery': 'companyName', Research: 'businessSummary', CRM: 'pipelineStage',
+      'Outreach & Sales': 'clientName',
+    };
     for (const name of ['Company & Campaigns', 'Lead Discovery', 'Research', 'CRM', 'Outreach & Sales', 'Team & Audit']) {
       const tab = container.querySelector<HTMLButtonElement>(`#workspace-navigation button[aria-label="${name}"]`);
       expect(tab, name).not.toBeNull();
       await act(async () => tab!.click());
       expect(tab?.getAttribute('aria-current')).toBe('page');
       expect(container.querySelector('main h1')).not.toBeNull();
+      const controlName = liveControls[name];
+      if (controlName) {
+        const control = container.querySelector(`[name="${controlName}"]`);
+        expect(control).not.toBeNull();
+        expect(control?.matches(':disabled')).toBe(false);
+        expect(container.textContent).not.toContain('Read-only preview');
+      }
     }
     expect(fetchWorkspaces.mock.calls.slice(2).map(([url, init]) => [url, init.headers['x-workspace-id'], init.headers.Authorization])).toEqual([
       ['/api/v1/company-intelligence', workspaceId, 'Bearer fixture-session-token'],
+      ['/api/v1/discovery', workspaceId, 'Bearer fixture-session-token'],
+      ['/api/v1/research', workspaceId, 'Bearer fixture-session-token'],
+      ['/api/v1/crm', workspaceId, 'Bearer fixture-session-token'],
+      ['/api/v1/outreach', workspaceId, 'Bearer fixture-session-token'],
       ['/api/v1/foundation', workspaceId, 'Bearer fixture-session-token'],
     ]);
     await submit({ fullName: 'Fixture Member', email: 'member@example.test' });

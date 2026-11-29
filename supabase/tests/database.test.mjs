@@ -12,6 +12,7 @@ const migrations = [
   '0006_phase6_outreach_and_sales.sql',
   '0007_workspace_onboarding.sql',
   '0008_live_workspace_audit.sql',
+  '0009_live_pipeline_persistence.sql',
 ];
 
 const workspaceTables = [
@@ -41,7 +42,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0008', async (t) => {
+test('Supabase database migrations 0001–0009', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -206,5 +207,70 @@ test('Supabase database migrations 0001–0008', async (t) => {
     const { rows } = await db.query('select action from public.audit_logs where workspace_id = $1 and actor_user_id = $2 order by action', [workspaceId, userId]);
     const actions = rows.map(({ action }) => action);
     for (const action of ['workspace.member_invited', 'company_profile.approved', 'company_profiles.update']) assert.ok(actions.includes(action));
+  });
+
+  await t.test('pipeline approvals, queue compliance, and edit invalidation are enforced in PostgreSQL', async () => {
+    const { user_id: userId, workspace_id: workspaceId } = workspaceA;
+    const { rows: [lead] } = await asAuthenticated(db, userId, (tx) => tx.query(
+      "insert into public.leads (workspace_id, company_name) values ($1, 'Live test lead') returning id", [workspaceId]));
+    const draftSql = `insert into public.email_drafts_and_queue (workspace_id, lead_id, sender_email, recipient_email, subject, body)
+        values ($1, $2, 'sender@example.test', 'recipient@example.test', 'Reviewed subject', 'Draft body') returning id, content_hash`;
+    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(draftSql, [workspaceId, lead.id])), { code: '23514' });
+    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(
+      "select public.record_pipeline_approval($1, $2, 'email_approval', $2, repeat('0',64))", [workspaceId, lead.id])), { code: '23514' });
+    await assert.rejects(asAuthenticated(db, workspaceB.user_id, (tx) => tx.query(
+      "select public.record_pipeline_approval($1, $2, 'lead_approval')", [workspaceId, lead.id])), { code: '42501' });
+
+    const draft = await asAuthenticated(db, userId, async (tx) => {
+      await tx.query("select public.record_pipeline_approval($1, $2, 'lead_approval')", [workspaceId, lead.id]);
+      const { rows: [saved] } = await tx.query(draftSql, [workspaceId, lead.id]);
+      await tx.query("select public.record_pipeline_approval($1, $2, 'email_approval', $3, $4)", [workspaceId, lead.id, saved.id, saved.content_hash]);
+      return saved;
+    });
+    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(
+      "select public.request_pipeline_dispatch($1, $2, 'queue')", [workspaceId, draft.id])), { code: '23514' });
+    await db.query("update public.leads set legal_eligibility = 'Eligible' where id = $1", [lead.id]);
+    await db.query('update public.workspaces set daily_send_cap = 10 where id = $1', [workspaceId]);
+
+    const { rows: [edited] } = await asAuthenticated(db, userId, async (tx) => {
+      await tx.query("select public.request_pipeline_dispatch($1, $2, 'queue')", [workspaceId, draft.id]);
+      return tx.query("update public.email_drafts_and_queue set subject = 'Edited subject' where id = $1 returning status, email_approved, approved_snapshot_hash, send_key", [draft.id]);
+    });
+    assert.deepEqual(edited, { status: 'draft', email_approved: false, approved_snapshot_hash: null, send_key: null });
+    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(
+      "select public.record_pipeline_approval($1, $2, 'email_approval', $3, $4)", [workspaceId, lead.id, draft.id, draft.content_hash])), { code: '23514' });
+    const { rows: [previous] } = await db.query("select invalidated_at from public.approval_records where draft_id = $1", [draft.id]);
+    assert.ok(previous.invalidated_at);
+    const { rows: audits } = await db.query('select action from public.audit_logs where workspace_id = $1 and actor_user_id = $2', [workspaceId, userId]);
+    for (const action of ['leads.insert', 'approval_records.insert', 'approval_records.update', 'email_drafts_and_queue.update']) {
+      assert.ok(audits.some((entry) => entry.action === action), action);
+    }
+  });
+
+  await t.test('the caller can persist and audit discovery, research, contacts, and deals within their workspace', async () => {
+    const { user_id: userId, workspace_id: workspaceId, lead_id: leadId, campaign_id: campaignId } = workspaceA;
+    await db.query("update public.campaigns set status = 'Active' where id = $1", [campaignId]);
+    await db.query("update public.discovery_jobs set status = 'completed' where campaign_id = $1", [campaignId]);
+    const { rows: [campaign] } = await db.query('select icp_id, offering_id from public.campaigns where id = $1', [campaignId]);
+    const config = { icpId: campaign.icp_id, offeringId: campaign.offering_id, excludeIndiaDefault: true, excludeIndia: true };
+    const enqueue = `insert into public.discovery_jobs (workspace_id, campaign_id, trigger_type, config_snapshot_json)
+      values ($1, $2, 'manual', $3)`;
+    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(enqueue,
+      [workspaceId, campaignId, { ...config, countries: ['IN'] }])), { code: '23514' });
+    await asAuthenticated(db, userId, async (tx) => {
+      await tx.query(enqueue, [workspaceId, campaignId, { ...config, countries: ['Canada'] }]);
+      await tx.query(`insert into public.company_research_findings (workspace_id, lead_id, provider_used, business_summary,
+        opportunity_score, service_fit_score, confidence_score, contact_quality_score)
+        values ($1,$2,'gemini','Live research',60,60,60,60)`, [workspaceId, leadId]);
+      await tx.query("insert into public.lead_contacts (workspace_id, lead_id, email) values ($1,$2,'contact@example.test')", [workspaceId, leadId]);
+      await tx.query("insert into public.deals (workspace_id, lead_id, client_name, project_title, currency) values ($1,$2,'Client','Live deal','USD')", [workspaceId, leadId]);
+    });
+    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(enqueue,
+      [workspaceId, campaignId, { ...config, countries: ['Canada'] }])), { code: '23505' });
+    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query("update public.ai_provider_quotas set requests_used = 0 where workspace_id = $1", [workspaceId])), { code: '42501' });
+    const { rows: audits } = await db.query('select action from public.audit_logs where workspace_id = $1 and actor_user_id = $2', [workspaceId, userId]);
+    for (const action of ['discovery_jobs.insert', 'company_research_findings.insert', 'lead_contacts.insert', 'deals.insert']) {
+      assert.ok(audits.some((entry) => entry.action === action), action);
+    }
   });
 });

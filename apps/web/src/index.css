@@ -90,6 +90,17 @@ button:disabled, select:disabled, fieldset:disabled { cursor: not-allowed; }
 .auth-error { background: #462938; padding: 12px 20px; }
 .workspace-switcher { display: flex; gap: 12px; align-items: center; padding: 12px 20px; }
 .workspace-live-badge { color: var(--green-ink); background: var(--green-bg); border-radius: 999px; padding: 4px 9px; font-size: .75rem; white-space: nowrap; }
+.live-pipeline-content { min-width: 0; border: 0; padding: 0; }
+.live-pipeline-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); align-items: start; gap: 16px; }
+.live-pipeline-panel, .live-pipeline-review { display: grid; gap: 12px; min-width: 0; }
+.live-pipeline-review { border-top: 1px solid var(--line); padding-top: 12px; }
+.live-pipeline-review h3 { font-weight: 650; }
+.live-draft-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.live-pipeline-picker { display: grid; gap: 6px; max-width: 34rem; padding-block: 6px; }
+.live-pipeline-picker select { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface); }
+.live-pipeline-list { list-style: none; display: grid; gap: 8px; margin: 0; padding: 0; }
+.live-pipeline-list li { padding: 10px; border-radius: 8px; background: var(--subtle); overflow-wrap: anywhere; }
+.live-pipeline-error { color: var(--danger-ink); background: var(--danger-bg); margin-top: 12px; padding: 12px; border-radius: 8px; }
 
 .workspace-shell {
   display: grid;

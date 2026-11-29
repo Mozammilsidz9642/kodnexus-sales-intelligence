@@ -1,16 +1,23 @@
 import {
   assigneeCandidateSchema,
+  canManageTeam,
   canWrite,
   createEmailSnapshotHash,
   discoveredLeadSchema,
   emailSnapshotSchema,
   evaluateApprovalState,
   leadAssignmentCriteriaSchema,
+  leadTagSchema,
+  liveApprovalSchema,
+  liveLeadUpdateSchema,
+  liveNoteSchema,
   selectBestAssignee,
   snapshotHashSchema,
 } from '@kodnexus/shared';
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
+import { databaseFailure, requireLiveWorkspace } from '../lib/live-workspace.js';
+import { canManageSales, invalidPipelinePayload, leadRead, pipelineWrite, readPipeline, writePipeline } from '../lib/pipeline-persistence.js';
 import { roleContext, type ResolveActor, type RoleContextEnv } from '../middleware/role-context.js';
 
 const assignmentPayloadSchema = leadAssignmentCriteriaSchema.pick({}).extend({
@@ -39,7 +46,46 @@ const requireWriter = createMiddleware<RoleContextEnv>(async (c, next) => {
 });
 
 export function createCrmRoutes(resolveActor?: ResolveActor) {
-  return new Hono<RoleContextEnv>()
+  const routes = new Hono<RoleContextEnv>();
+  const withRole = roleContext(resolveActor);
+  const operator = pipelineWrite();
+
+  routes.get('/crm', withRole, requireLiveWorkspace, readPipeline({
+    leads: leadRead,
+    members: { table: 'workspace_members', columns: 'id,full_name,email,role,status' },
+    notes: { table: 'lead_notes', newestBy: 'created_at', columns: 'id,lead_id,body,author_member_id,created_at' },
+    tags: { table: 'lead_tags', columns: 'id,lead_id,tag_label' },
+    activities: { table: 'lead_activity_events', newestBy: 'created_at', columns: 'id,lead_id,description,event_type,created_at' },
+    approvals: { table: 'approval_records', newestBy: 'decided_at', columns: 'id,entity_id,draft_id,stage,decision,snapshot_hash,decided_at,invalidated_at' },
+    drafts: { table: 'email_drafts_and_queue', newestBy: 'created_at', columns: 'id,lead_id,contact_id,sender_email,recipient_email,subject,body,scheduled_for,status,content_hash,email_approved' },
+  }));
+  routes.patch('/crm/leads/:id', withRole, requireLiveWorkspace, operator,
+    writePipeline({ table: 'leads', schema: liveLeadUpdateSchema }));
+  routes.post('/crm/notes', withRole, requireLiveWorkspace, operator, writePipeline({
+    table: 'lead_notes', schema: liveNoteSchema, additional: async (c) => {
+      const actor = c.var.roleContext;
+      const member = await c.var.liveClient!.from('workspace_members').select('id').eq('workspace_id', actor.workspaceId!)
+        .eq('user_id', actor.actorId!).eq('status', 'active').maybeSingle();
+      return member.data && !member.error ? { author_member_id: member.data.id } : null;
+    },
+  }));
+  routes.post('/crm/tags', withRole, requireLiveWorkspace, pipelineWrite(canManageSales),
+    writePipeline({ table: 'lead_tags', schema: leadTagSchema }));
+  routes.post('/crm/approvals', withRole, requireLiveWorkspace, pipelineWrite(canManageTeam), async (c) => {
+    const input = liveApprovalSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!input.success) return c.json(invalidPipelinePayload, 400);
+    const value = input.data;
+    const { data, error } = await c.var.liveClient!.rpc('record_pipeline_approval', {
+      scope_id: c.var.roleContext.workspaceId, target_lead_id: value.leadId, approval_stage: value.stage,
+      ...(value.stage === 'email_approval' ? { target_draft_id: value.draftId, expected_hash: value.snapshotHash } : {}),
+    });
+    if (error?.code === '23514') return c.json({ error: { code: 'APPROVAL_CONFLICT',
+      message: 'Review the current lead and draft. Stage A must be current before Stage B.' } }, 409);
+    if (error || !data) return databaseFailure(c, error);
+    return c.json({ data: { id: data } }, 201);
+  });
+
+  return routes
     .use('/crm/*', roleContext(resolveActor), requireWriter)
     .post('/crm/assign-lead', async (c) => {
       const payload = await c.req.json<unknown>().catch(() => undefined);

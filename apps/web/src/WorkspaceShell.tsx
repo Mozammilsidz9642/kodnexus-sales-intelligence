@@ -120,7 +120,7 @@ export function WorkspaceShell({
           <div className="topbar-controls">
             {live ? (
               <>
-                <span className="workspace-live-badge">Live Supabase</span>
+                <span className="workspace-live-badge" title={`${live.workspaceName} · ${live.session.actorRole}`}>Live Supabase</span>
                 <span className="role-control">{live.session.actorRole}</span>
                 <button type="button" className="button button-quiet" onClick={live.signOut}>Sign Out</button>
               </>
