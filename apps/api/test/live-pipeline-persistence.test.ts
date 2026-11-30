@@ -40,7 +40,7 @@ beforeEach(() => {
 describe('live pipeline persistence', () => {
   it.each([
     ['discovery', ['data_sources', 'discovery_jobs', 'campaigns', 'leads']],
-    ['research', ['leads', 'company_research_findings', 'ai_provider_quotas', 'lead_contacts']],
+    ['research', ['leads', 'company_research_findings', 'company_research', 'research_jobs', 'ai_provider_quotas', 'lead_contacts']],
     ['crm', ['leads', 'workspace_members', 'lead_notes', 'lead_tags', 'lead_activity_events', 'approval_records', 'email_drafts_and_queue']],
     ['outreach', ['leads', 'approval_records', 'email_drafts_and_queue', 'suppression_entries', 'follow_up_tasks', 'meetings', 'deals']],
   ])('scopes every %s read to the verified workspace', async (path, tables) => {
@@ -93,6 +93,16 @@ describe('live pipeline persistence', () => {
       ['record_pipeline_approval', { scope_id: workspaceId, target_lead_id: leadId, approval_stage: 'email_approval', target_draft_id: recordId, expected_hash: hash }],
     ]);
     expect(createAdminSupabaseClient).not.toHaveBeenCalled();
+  });
+
+  it('queues AI research through the caller-scoped RPC and rejects Viewer mutations', async () => {
+    rpc.mockResolvedValueOnce({ data: { id: recordId, status: 'queued' }, error: null });
+    expect((await request('research/jobs', 'POST', { leadId })).status).toBe(202);
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('enqueue_research_job', { scope_id: workspaceId, target_lead_id: leadId });
+    expect(createAdminSupabaseClient).not.toHaveBeenCalled();
+    from.mockReturnValueOnce(query({ role: 'Viewer' }));
+    expect((await request('research/jobs', 'POST', { leadId })).status).toBe(403);
+    expect(rpc).toHaveBeenCalledOnce();
   });
 
   it('writes drafts and deals with caller scope and leaves trusted audit writes to database triggers', async () => {

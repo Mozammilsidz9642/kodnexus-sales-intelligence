@@ -4,29 +4,53 @@ import { fileURLToPath } from 'node:url';
 import { workspaceAccessSchema } from '@kodnexus/shared';
 import { runScheduledBatch } from './batch-scheduler.js';
 import { createDiscoveryRpc, runLiveDiscovery } from './live-discovery.js';
+import { runLiveResearch } from './live-research.js';
+import type { ProviderConfig } from './ai-research-provider.js';
 
 async function main(): Promise<void> {
+  const research = process.argv[2] === 'research';
   const { values } = parseArgs({
+    args: process.argv.slice(research ? 3 : 2),
     options: {
       'dry-run': { type: 'boolean' },
       live: { type: 'boolean' },
       workspace: { type: 'string' },
+      ...(research ? { limit: { type: 'string' }, provider: { type: 'string' } } as const : {}),
       help: { type: 'boolean', short: 'h' },
     },
   });
 
   if (values.help) {
-    console.log('Usage: npm run run:batch -- [--dry-run | --live --workspace <uuid>]');
+    console.log(research
+      ? 'Usage: npm run run:research -- [--dry-run | --live --workspace <uuid> --limit 1..10 --provider auto|gemini|groq]'
+      : 'Usage: npm run run:batch -- [--dry-run | --live --workspace <uuid>]');
     return;
   }
 
+  const limit = research && typeof values.limit === 'string' ? Number(values.limit) : 5;
+  const provider = research && typeof values.provider === 'string' ? values.provider : 'auto';
+  if (!Number.isInteger(limit) || limit < 1 || limit > 10 || !['auto', 'gemini', 'groq'].includes(provider)) {
+    throw new Error('Use --limit 1..10 and --provider auto, gemini, or groq');
+  }
   if (values.live) {
     const workspace = workspaceAccessSchema.shape.workspace.shape.id.safeParse(values.workspace);
-    if (values['dry-run'] || !workspace.success) throw new Error('Live discovery requires an explicit workspace UUID');
+    if (values['dry-run'] || !workspace.success) throw new Error('Live execution requires an explicit workspace UUID');
     const envFile = fileURLToPath(new URL('../../../.env', import.meta.url));
     if (existsSync(envFile)) process.loadEnvFile(envFile);
     const url = process.env.SUPABASE_URL?.trim();
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || process.env.SUPABASE_SECRET_KEY?.trim();
+    if (research) {
+      const available: ProviderConfig[] = [
+        { provider: 'gemini', key: process.env.GEMINI_API_KEY?.trim() ?? '', model: process.env.GEMINI_RESEARCH_MODEL?.trim() || 'gemini-3.5-flash-lite' },
+        { provider: 'groq', key: process.env.GROQ_API_KEY?.trim() ?? '', model: process.env.GROQ_RESEARCH_MODEL?.trim() || 'llama-3.3-70b-versatile' },
+      ];
+      const providers = available.filter((candidate) => candidate.key && (provider === 'auto' || candidate.provider === provider));
+      if (!url || !serviceKey || !providers.length) throw new Error('Live research credentials are incomplete');
+      const result = await runLiveResearch(workspace.data, limit, providers, { rpc: createDiscoveryRpc(url, serviceKey) });
+      console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...result }, null, 2));
+      if (result.failed) process.exitCode = 1;
+      return;
+    }
     const apiKey = process.env.COMPANIES_HOUSE_API_KEY?.trim();
     if (!url || !serviceKey || !apiKey) throw new Error('Live discovery credentials are incomplete');
     const result = await runLiveDiscovery(workspace.data, apiKey, { rpc: createDiscoveryRpc(url, serviceKey) });
@@ -36,6 +60,10 @@ async function main(): Promise<void> {
   }
 
   if (values.workspace) throw new Error('--workspace requires --live');
+  if (research) {
+    console.log(JSON.stringify({ mode: 'dry-run', research: true, limit, provider, claimed: 0, completed: 0 }, null, 2));
+    return;
+  }
   const summary = await runScheduledBatch([], { processCampaign: () => {} });
   console.log(JSON.stringify({ mode: 'dry-run', ...summary }, null, 2));
 }

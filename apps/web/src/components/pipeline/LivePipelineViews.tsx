@@ -2,6 +2,7 @@ import { AI_PROVIDERS, PIPELINE_STAGES, QUOTA_WINDOWS, canManageTeam, canWrite, 
 import { useState, type ReactNode } from 'react';
 import type { WorkspaceSession } from '../AuthWorkspaceGate.js';
 import { useLiveData } from '../live-workspace-data.js';
+import { LiveAiResearch } from './LiveAiResearch.js';
 import { choices, labelFor, PipelineCollection, PipelineForm, rowChoices, rowsFor,
   type Field, type Option, type PipelineRow, type Rows, type Save } from './PipelineForm.js';
 
@@ -86,15 +87,18 @@ export function LiveDiscovery({ session, onManageCampaigns }: ViewProps & { onMa
   </PipelinePage>;
 }
 
+const hasPendingResearch = (data: Rows) => rowsFor(data, 'jobs').some(({ status }) => status === 'queued' || status === 'running');
+
 export function LiveResearch({ session, onAddLead }: ViewProps & { onAddLead: () => void }) {
-  const state = useLiveData<Rows>(session, 'research');
-  return <PipelinePage title="Research" description="Record findings, contact provenance, and provider quota limits." state={state}>
+  const state = useLiveData<Rows>(session, 'research', hasPendingResearch);
+  return <PipelinePage title="Research" description="Review company evidence, contact provenance, and provider usage." state={state}>
     {(data) => {
       const leads = rowChoices(rowsFor(data, 'leads'), 'company_name');
       const write = canWrite(session.actorRole);
       const leadLabels = new Map(leads.map(({ value, label }) => [value, label]));
       return <div className="live-pipeline-grid">
         {!leads.length && <button type="button" className="button button-quiet" onClick={onAddLead}>Go to Lead Discovery</button>}
+        <LiveAiResearch data={data} leads={leads} write={write} save={state.save} reload={state.reload} />
         <PipelineCollection title="Research findings" path="findings" records={rowsFor(data, 'findings')}
           recordLabel={(row) => `${leadLabels.get(String(row.lead_id)) ?? 'Lead'} · ${labelFor(row, 'provider_used')}`}
           write={write && leads.length > 0} save={state.save} fields={[
@@ -112,6 +116,7 @@ export function LiveResearch({ session, onAddLead }: ViewProps & { onAddLead: ()
           write={canManageTeam(session.actorRole)} save={state.save} fields={[
             enumeration('provider', 'Provider', AI_PROVIDERS, 'gemini', true), enumeration('windowType', 'Quota window', QUOTA_WINDOWS, 'day', true),
             { name: 'requestsLimit', label: 'Request limit', type: 'number' },
+            { name: 'tokensLimit', label: 'Token limit', type: 'number' },
           ]}>
           {(row) => <p>Requests used {String(row.requests_used)} · Tokens used {String(row.tokens_used)}</p>}
         </PipelineCollection>

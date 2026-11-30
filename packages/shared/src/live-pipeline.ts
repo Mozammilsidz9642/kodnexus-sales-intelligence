@@ -17,7 +17,7 @@ export const liveSourceSchema = z.strictObject({
 
 export const liveJobStartSchema = z.strictObject({ campaignId: z.uuid() });
 export const liveJobPauseSchema = z.strictObject({ isPausedManually: z.boolean() });
-export const liveQuotaSchema = aiProviderQuotaSchema.pick({ provider: true, windowType: true, requestsLimit: true });
+export const liveQuotaSchema = aiProviderQuotaSchema.pick({ provider: true, windowType: true, requestsLimit: true, tokensLimit: true });
 export const liveContactSchema = z.strictObject({
   leadId: z.uuid(), fullName: z.string().trim().min(1).nullish(),
   designation: z.string().trim().min(1).nullish(), email: z.email().nullish(),

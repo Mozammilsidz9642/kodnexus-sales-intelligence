@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { companiesHouseSicCodes, DiscoveryError, fetchCompaniesHousePage } from './companies-house.js';
 import { normalizeDomain } from './dedup.js';
 
-type Rpc = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+export type Rpc = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
 export function createDiscoveryRpc(projectUrl: string, serviceKey: string, fetcher = fetch): Rpc {
   const origin = new URL(projectUrl);
@@ -33,7 +33,7 @@ export function createDiscoveryRpc(projectUrl: string, serviceKey: string, fetch
   };
 }
 
-class StaleLease extends Error {}
+export class StaleLease extends Error {}
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid discovery database response');

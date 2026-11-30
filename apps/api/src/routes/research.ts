@@ -11,9 +11,9 @@ import {
 } from '@kodnexus/shared';
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
-import { requireLiveWorkspace } from '../lib/live-workspace.js';
+import { databaseFailure, requireLiveWorkspace } from '../lib/live-workspace.js';
 import { leadRead, pipelineWrite, readPipeline, writePipeline } from '../lib/pipeline-persistence.js';
-import { roleContext, type ResolveActor, type RoleContextEnv } from '../middleware/role-context.js';
+import { parseUuid, roleContext, type ResolveActor, type RoleContextEnv } from '../middleware/role-context.js';
 
 const findingsPayloadSchema = researchScoresSchema.extend({
   evidence: researchFindingSchema.shape.evidence,
@@ -52,9 +52,25 @@ export function createResearchRoutes(resolveActor?: ResolveActor) {
   routes.get('/research', withRole, requireLiveWorkspace, readPipeline({
     leads: leadRead,
     findings: { table: finding.table, newestBy: 'created_at', columns: 'id,lead_id,provider_used,business_summary,opportunity_score,service_fit_score,confidence_score,contact_quality_score,detected_gaps_json,recommended_service_id,evidence_json' },
-    quotas: { table: quota.table, columns: 'id,provider,window_type,requests_used,requests_limit,tokens_used,resets_at' },
+    research: { table: 'company_research', newestBy: 'updated_at', columns: 'id,lead_id,summary,pain_points,tech_stack_signals,buying_triggers,recommended_angle,target_personas,opportunity_score,confidence_score,provider,model,source_urls,raw_evidence_json,updated_at' },
+    jobs: { table: 'research_jobs', newestBy: 'updated_at', columns: 'id,lead_id,status,attempt_count,next_attempt_at,error_code' },
+    quotas: { table: quota.table, columns: 'id,provider,window_type,requests_used,requests_limit,tokens_used,tokens_limit,resets_at' },
     contacts: { table: contact.table, newestBy: 'created_at', columns: 'id,lead_id,full_name,designation,email,mx_valid,mailbox_confirmed,verification_status,source_ref' },
   }));
+  routes.post('/research/jobs', withRole, requireLiveWorkspace, operator, async (c) => {
+    const body: unknown = await c.req.json().catch(() => null);
+    const leadId = body && typeof body === 'object' && 'leadId' in body && typeof body.leadId === 'string'
+      ? parseUuid(body.leadId) : undefined;
+    if (!leadId) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Select a valid lead' } }, 400);
+    const { data, error } = await c.var.liveClient!.rpc('enqueue_research_job', {
+      scope_id: c.var.roleContext.workspaceId!,
+      target_lead_id: leadId,
+    });
+    if (error?.code === '23505') return c.json({ error: { code: 'CONFLICT', message: 'Research is already queued for this lead' } }, 409);
+    if (error?.code === '23514') return c.json({ error: { code: 'CONFLICT', message: 'Research requires an eligible UK lead with an active offering' } }, 409);
+    if (error || !data) return databaseFailure(c, error);
+    return c.json({ data }, 202);
+  });
   routes.post('/research/findings', withRole, requireLiveWorkspace, operator, writePipeline(finding));
   routes.patch('/research/findings/:id', withRole, requireLiveWorkspace, operator, writePipeline(finding));
   routes.post('/research/quotas', withRole, requireLiveWorkspace, manager, writePipeline(quota));

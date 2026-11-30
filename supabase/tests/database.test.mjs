@@ -14,6 +14,7 @@ const migrations = [
   '0008_live_workspace_audit.sql',
   '0009_live_pipeline_persistence.sql',
   '0010_discovery_worker_leases.sql',
+  '0011_ai_research_worker.sql',
 ];
 
 const workspaceTables = [
@@ -43,7 +44,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0010', async (t) => {
+test('Supabase database migrations 0001–0011', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -402,5 +403,77 @@ test('Supabase database migrations 0001–0010', async (t) => {
       assert.equal(metadata.provider, 'companies_house');
       assert.equal(typeof metadata.imported, 'number');
     }
+  });
+  await t.test('research jobs fence leases and quota, persist grounded results, and preserve outreach state', async () => {
+    const scope = workspaceA.workspace_id;
+    const user = workspaceA.user_id;
+    const { rows: [lead] } = await db.query(`insert into public.leads
+      (workspace_id, campaign_id, company_name, country, pipeline_stage)
+      values ($1, $2, 'UK research fixture', 'United Kingdom', 'Contact Pending') returning id`, [scope, workspaceA.campaign_id]);
+    await db.query(`insert into public.lead_source_records (workspace_id, lead_id, provider_key, external_id, metadata_json)
+      values ($1, $2, 'companies_house', '00000150', '{"sicCodes":["62012"]}')`, [scope, lead.id]);
+    const scoped = (uid, sql, args) => asAuthenticated(db, uid, (tx) => tx.query(sql, args));
+    const call = (name, args) => db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      const positions = args.map((_, index) => '$' + (index + 1)).join(',');
+      return (await tx.query(`select public.${name}(${positions}) as result`, args)).rows[0].result;
+    });
+    const enqueue = 'select public.enqueue_research_job($1, $2)';
+    await assert.rejects(scoped(workspaceB.user_id, enqueue, [scope, lead.id]), { code: '42501' });
+    await assert.rejects(scoped(user, 'select public.claim_research_work($1)', [scope]), { code: '42501' });
+    await scoped(user, enqueue, [scope, lead.id]);
+    await assert.rejects(scoped(user, enqueue, [scope, lead.id]), { code: '23505' });
+
+    const claim = () => call('claim_research_work', [scope]);
+    await db.query('update public.workspaces set emergency_kill_switch = true where id = $1', [scope]);
+    assert.equal((await claim()).state, 'paused');
+    await db.query('update public.workspaces set emergency_kill_switch = false where id = $1', [scope]);
+    const contenders = await Promise.all([claim(), claim()]);
+    const first = contenders.find((job) => job.leadId === lead.id);
+    assert.ok(first);
+    assert.equal(contenders.filter((job) => job.leadId === lead.id).length, 1);
+    assert.equal(first.registry[0].external_id, '00000150');
+    assert.equal(first.offering.name, 'Offering');
+    assert.equal(first.icp.name, 'ICP');
+    const fence = (job) => [scope, job.jobId, job.leaseToken];
+    const reserve = (job, provider, budget) => call('reserve_research_quota', [...fence(job), provider, budget]);
+    await db.query('update public.research_jobs set lease_expires_at = now() - interval \'1 second\' where id = $1', [first.jobId]);
+    assert.equal((await claim()).state, 'queued');
+    await assert.rejects(reserve(first, 'gemini', 10), { code: '40001' });
+    await db.query('update public.research_jobs set next_attempt_at = now() - interval \'1 second\' where id = $1', [first.jobId]);
+    const recovered = await claim();
+    assert.notEqual(first.leaseToken, recovered.leaseToken);
+    assert.equal(recovered.leadId, lead.id);
+
+    await db.query(`insert into public.ai_provider_quotas (workspace_id, provider, window_type, requests_limit, tokens_limit, tokens_used, resets_at)
+      values ($1, 'gemini', 'month', null, 100, 0, null), ($1, 'groq', 'day', 3, null, 7, now() - interval '1 day')`, [scope]);
+    assert.equal((await reserve(recovered, 'gemini', 101)).reason, 'quota');
+    assert.equal((await reserve(recovered, 'gemini', 100)).state, 'reserved');
+    await assert.rejects(reserve(recovered, 'gemini', 10), { code: '23514' });
+    const retryAt = new Date(Date.now() + 120_000).toISOString();
+    assert.equal((await call('retry_research_work', [...fence(recovered), 'rate_limited', retryAt, 'gemini', false])).state, 'running');
+    assert.equal((await reserve(recovered, 'groq', 95)).state, 'reserved');
+    const usage = (await db.query("select requests_used::integer, tokens_used::integer from public.ai_provider_quotas where workspace_id = $1 and provider = 'groq'", [scope])).rows[0];
+    assert.deepEqual(usage, { requests_used: 1, tokens_used: 95 });
+
+    const data = { summary: 'UK registry research', painPoints: [], techStackSignals: [], buyingTriggers: [], recommendedAngle: 'Test an offer',
+      targetPersonas: ['Operations Lead'], opportunityScore: 70, confidenceScore: 92 };
+    const evidence = { coverage: 'registry_only', sources: [{ url: 'https://find-and-update.company-information.service.gov.uk/company/00000150' }] };
+    const persist = () => call('persist_research_result', [...fence(recovered), 'groq', 'fixture', data, evidence]);
+    await db.query('update public.workspaces set emergency_kill_switch = true where id = $1', [scope]);
+    assert.equal((await persist()).reason, 'kill_switch');
+    await db.query('update public.workspaces set emergency_kill_switch = false where id = $1', [scope]);
+    assert.equal((await persist()).state, 'completed');
+    await assert.rejects(persist(), { code: '40001' });
+    const { rows: [updated] } = await db.query(`select pipeline_stage, opportunity_score, confidence_score, lead_approved, legal_eligibility
+      from public.leads where id = $1`, [lead.id]);
+    assert.deepEqual(updated, { pipeline_stage: 'Researched', opportunity_score: 70, confidence_score: 55, lead_approved: false, legal_eligibility: 'Unknown' });
+    assert.equal((await scoped(user, 'select * from public.company_research where lead_id = $1', [lead.id])).rows[0].provider, 'groq');
+    assert.equal((await scoped(workspaceB.user_id, 'select * from public.company_research', [])).rows.length, 0);
+    await assert.rejects(scoped(user, 'select lease_token from public.research_jobs', []), { code: '42501' });
+    assert.equal((await db.query("select event_type from public.lead_activity_events where lead_id = $1 and event_type = 'research_completed'", [lead.id])).rows.length, 1);
+    assert.equal((await db.query("select action from public.audit_logs where entity_id = $1 and action = 'research_worker.completed'", [lead.id])).rows.length, 1);
+    await scoped(user, enqueue, [scope, lead.id]);
+    assert.equal((await db.query('select status from public.research_jobs where lead_id = $1', [lead.id])).rows[0].status, 'queued');
   });
 });

@@ -17,6 +17,7 @@ export const aiProviderQuotaSchema = z.strictObject({
   requestsUsed: counter.default(0),
   requestsLimit: counter.nullable().default(null),
   tokensUsed: counter.default(0),
+  tokensLimit: counter.nullable().optional(),
   resetsAt: timestamp.nullable().default(null),
 });
 
