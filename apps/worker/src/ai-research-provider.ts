@@ -99,8 +99,8 @@ export function buildResearchPrompt(context: { offering: object; icp: object }, 
   return { instructions, prompt, tokenBudget };
 }
 
-export async function completeResearch(config: ProviderConfig, request: ReturnType<typeof buildResearchPrompt>,
-  evidence: EvidenceReport, fetcher = fetch) {
+export async function completeProviderJson(config: ProviderConfig, request: { instructions: string; prompt: string },
+  schema: object, fetcher = fetch) {
   const { provider, key, model } = config;
   if (!/^[a-z0-9._/-]{1,120}$/i.test(model) || !key) throw new ResearchProviderError('provider_rejected');
   const gemini = provider === 'gemini';
@@ -110,7 +110,7 @@ export async function completeResearch(config: ProviderConfig, request: ReturnTy
     systemInstruction: { parts: [{ text: request.instructions }] },
     contents: [{ role: 'user', parts: [{ text: request.prompt }] }],
     generationConfig: { maxOutputTokens: outputTokenLimit, responseMimeType: 'application/json',
-      responseJsonSchema: responseSchema },
+      responseJsonSchema: schema },
   } : {
     model, max_completion_tokens: outputTokenLimit, response_format: { type: 'json_object' },
     messages: [{ role: 'system', content: request.instructions }, { role: 'user', content: request.prompt }],
@@ -140,6 +140,12 @@ export async function completeResearch(config: ProviderConfig, request: ReturnTy
   let decoded: unknown;
   try { decoded = JSON.parse(content ?? ''); }
   catch { throw new ResearchProviderError('invalid_output'); }
+  return { decoded, model: responseModel || model };
+}
+
+export async function completeResearch(config: ProviderConfig, request: ReturnType<typeof buildResearchPrompt>,
+  evidence: EvidenceReport, fetcher = fetch) {
+  const { decoded, model } = await completeProviderJson(config, request, responseSchema, fetcher);
   const result = researchOutputSchema.safeParse(decoded);
   const suppliedIds = new Set(evidence.sources.map(({ id }) => id));
   if (!result.success || !result.data.evidenceIds.every((id) => suppliedIds.has(id)) ||
@@ -157,5 +163,5 @@ export async function completeResearch(config: ProviderConfig, request: ReturnTy
     result.data.techStackSignals = [];
     result.data.buyingTriggers = [];
   }
-  return { result: result.data, model: responseModel || model };
+  return { result: result.data, model };
 }

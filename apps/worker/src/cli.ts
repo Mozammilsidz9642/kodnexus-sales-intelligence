@@ -5,30 +5,31 @@ import { workspaceAccessSchema } from '@kodnexus/shared';
 import { runScheduledBatch } from './batch-scheduler.js';
 import { createDiscoveryRpc, runLiveDiscovery } from './live-discovery.js';
 import { runLiveResearch } from './live-research.js';
+import { runLiveOutreach } from './live-outreach.js';
 import type { ProviderConfig } from './ai-research-provider.js';
 
 async function main(): Promise<void> {
-  const research = process.argv[2] === 'research';
+  const task = process.argv[2] === 'research' || process.argv[2] === 'draft' ? process.argv[2] : null;
   const { values } = parseArgs({
-    args: process.argv.slice(research ? 3 : 2),
+    args: process.argv.slice(task ? 3 : 2),
     options: {
       'dry-run': { type: 'boolean' },
       live: { type: 'boolean' },
       workspace: { type: 'string' },
-      ...(research ? { limit: { type: 'string' }, provider: { type: 'string' } } as const : {}),
+      ...(task ? { limit: { type: 'string' }, provider: { type: 'string' } } as const : {}),
       help: { type: 'boolean', short: 'h' },
     },
   });
 
   if (values.help) {
-    console.log(research
-      ? 'Usage: npm run run:research -- [--dry-run | --live --workspace <uuid> --limit 1..10 --provider auto|gemini|groq]'
+    console.log(task
+      ? `Usage: npm run run:${task} -- [--dry-run | --live --workspace <uuid> --limit 1..10 --provider auto|gemini|groq]`
       : 'Usage: npm run run:batch -- [--dry-run | --live --workspace <uuid>]');
     return;
   }
 
-  const limit = research && typeof values.limit === 'string' ? Number(values.limit) : 5;
-  const provider = research && typeof values.provider === 'string' ? values.provider : 'auto';
+  const limit = task && typeof values.limit === 'string' ? Number(values.limit) : task === 'draft' ? 3 : 5;
+  const provider = task && typeof values.provider === 'string' ? values.provider : 'auto';
   if (!Number.isInteger(limit) || limit < 1 || limit > 10 || !['auto', 'gemini', 'groq'].includes(provider)) {
     throw new Error('Use --limit 1..10 and --provider auto, gemini, or groq');
   }
@@ -39,14 +40,15 @@ async function main(): Promise<void> {
     if (existsSync(envFile)) process.loadEnvFile(envFile);
     const url = process.env.SUPABASE_URL?.trim();
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || process.env.SUPABASE_SECRET_KEY?.trim();
-    if (research) {
+    if (task) {
       const available: ProviderConfig[] = [
         { provider: 'gemini', key: process.env.GEMINI_API_KEY?.trim() ?? '', model: process.env.GEMINI_RESEARCH_MODEL?.trim() || 'gemini-3.5-flash-lite' },
         { provider: 'groq', key: process.env.GROQ_API_KEY?.trim() ?? '', model: process.env.GROQ_RESEARCH_MODEL?.trim() || 'llama-3.3-70b-versatile' },
       ];
       const providers = available.filter((candidate) => candidate.key && (provider === 'auto' || candidate.provider === provider));
-      if (!url || !serviceKey || !providers.length) throw new Error('Live research credentials are incomplete');
-      const result = await runLiveResearch(workspace.data, limit, providers, { rpc: createDiscoveryRpc(url, serviceKey) });
+      if (!url || !serviceKey || !providers.length) throw new Error(`Live ${task} credentials are incomplete`);
+      const run = task === 'research' ? runLiveResearch : runLiveOutreach;
+      const result = await run(workspace.data, limit, providers, { rpc: createDiscoveryRpc(url, serviceKey) });
       console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...result }, null, 2));
       if (result.failed) process.exitCode = 1;
       return;
@@ -60,8 +62,8 @@ async function main(): Promise<void> {
   }
 
   if (values.workspace) throw new Error('--workspace requires --live');
-  if (research) {
-    console.log(JSON.stringify({ mode: 'dry-run', research: true, limit, provider, claimed: 0, completed: 0 }, null, 2));
+  if (task) {
+    console.log(JSON.stringify({ mode: 'dry-run', [task]: true, limit, provider, claimed: 0, completed: 0 }, null, 2));
     return;
   }
   const summary = await runScheduledBatch([], { processCampaign: () => {} });

@@ -23,7 +23,7 @@ export const pipelineWrite = (allowed: (role: Role) => boolean = canWrite) =>
 
 export const canManageSales = (role: Role) => role === 'Founder' || role === 'Admin' || role === 'Business Developer';
 
-export const leadRead = { table: 'leads', newestBy: 'updated_at', columns: 'id, campaign_id, company_name, website_url, normalized_domain, country, industry, pipeline_stage, assigned_to_member_id, archived, opted_out, lead_approved' };
+export const leadRead = { table: 'leads', newestBy: 'updated_at', columns: 'id, campaign_id, company_name, website_url, normalized_domain, country, industry, pipeline_stage, assigned_to_member_id, archived, opted_out, lead_approved, legal_eligibility' };
 
 export function readPipeline(resources: Record<string, ReadResource>) {
   return async (c: PipelineContext) => {

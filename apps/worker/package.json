@@ -6,7 +6,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "run:batch": "tsx src/cli.ts",
-    "run:research": "tsx src/cli.ts research"
+    "run:research": "tsx src/cli.ts research",
+    "run:draft": "tsx src/cli.ts draft"
   },
   "dependencies": {
     "@kodnexus/shared": "*",

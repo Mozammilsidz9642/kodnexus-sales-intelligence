@@ -46,3 +46,21 @@ Replace `WORKSPACE_UUID` with the actual workspace UUID. Use `--limit 3` for a s
 Auto uses Gemini first and Groq as fallback when configured and within quota. Explicit `--provider gemini` or `--provider groq` disables fallback. The defaults are `gemini-3.5-flash-lite` and `llama-3.3-70b-versatile`. `GEMINI_RESEARCH_MODEL` and `GROQ_RESEARCH_MODEL` override them. The worker reserves a conservative token budget before each call, including calls that fail, and resets configured windows in UTC. The emergency kill switch blocks claims, provider reservations, and result commits. [Gemini models](https://aistudio.google.com/docs/models) · [Groq JSON mode](https://console.groq.com/docs/structured-outputs)
 
 Registry-only runs use existing Companies House fields and cap confidence at 55. The collector visits up to five public pages on a single DNS-pinned origin and skips redirects. The worker stores source excerpts and labels potential pain points and buying triggers as hypotheses for review. Research leaves legal eligibility and approvals untouched.
+
+## Run the AI outreach drafting pilot
+
+Apply [migration 0012](supabase/migrations/0012_outreach_drafting_guardrails.sql) after `0011`. Use the research worker's Supabase and AI credentials and configure daily or monthly provider limits in **Research → Provider quotas**. Research and drafting share those budgets.
+
+1. In **Research**, confirm the lead has saved AI research and add the real recipient to **Lead contacts** with a traceable **Source reference**. The lead needs an active, unpaused campaign and an active offering.
+2. In **CRM**, review the lead's fit and select **Approve Stage A** as Founder or Admin.
+3. In **Outreach & Sales → Recipient compliance review**, record the subscriber type, lawful basis and supporting evidence. Classify sole traders and applicable partnerships as individual subscribers. This pilot requires documented consent for individuals and blocks unknown subscriber types. Corporate recipients still require a documented review. [ICO business-to-business marketing guidance](https://ico.org.uk/for-organisations/direct-marketing-and-privacy-and-electronic-communications/business-to-business-marketing/)
+4. Under **AI outreach drafts**, select the reviewed contact, enter the workspace's authorized sender email, and select **Queue AI draft**.
+
+```powershell
+npm --workspace=@kodnexus/worker run run:draft -- --live --workspace WORKSPACE_UUID --limit 3 --provider auto
+```
+
+5. Select **Refresh drafts**, then open the saved draft in **Email drafts and queue**. Review the source citation, recipient and email, edit as needed, then select **Approve Stage B** as Founder or Admin. Editing any critical field requires a fresh Stage B decision.
+6. Select **Queue approved draft** to verify dispatch eligibility. Check the queued status and use **Cancel queue request** to remove it from the queue. The worker generates drafts only. Message delivery remains unwired.
+
+The CLI defaults to dry-run without `--live`. Auto selects Gemini first and can fall back to Groq, with a separate quota reservation before each call. The model selects a style and saved citation. Controlled templates render the actual email. Follow-up angles are notes for human review.

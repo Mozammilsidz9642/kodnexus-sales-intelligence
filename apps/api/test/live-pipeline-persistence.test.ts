@@ -41,8 +41,9 @@ describe('live pipeline persistence', () => {
   it.each([
     ['discovery', ['data_sources', 'discovery_jobs', 'campaigns', 'leads']],
     ['research', ['leads', 'company_research_findings', 'company_research', 'research_jobs', 'ai_provider_quotas', 'lead_contacts']],
-    ['crm', ['leads', 'workspace_members', 'lead_notes', 'lead_tags', 'lead_activity_events', 'approval_records', 'email_drafts_and_queue']],
-    ['outreach', ['leads', 'approval_records', 'email_drafts_and_queue', 'suppression_entries', 'follow_up_tasks', 'meetings', 'deals']],
+    ['crm', ['leads', 'workspace_members', 'lead_notes', 'lead_tags', 'lead_activity_events', 'approval_records', 'company_research', 'email_drafts_and_queue']],
+    ['outreach', ['leads', 'approval_records', 'email_drafts_and_queue', 'outreach_draft_compliance', 'lead_contacts', 'outreach_recipient_reviews',
+      'outreach_draft_jobs', 'suppression_entries', 'follow_up_tasks', 'meetings', 'deals']],
   ])('scopes every %s read to the verified workspace', async (path, tables) => {
     const reads = tables.map(() => query([]));
     for (const read of reads) from.mockReturnValueOnce(read);
@@ -103,6 +104,26 @@ describe('live pipeline persistence', () => {
     from.mockReturnValueOnce(query({ role: 'Viewer' }));
     expect((await request('research/jobs', 'POST', { leadId })).status).toBe(403);
     expect(rpc).toHaveBeenCalledOnce();
+  });
+
+  it('delegates generation, recipient review and Stage B only to caller-scoped RPCs', async () => {
+    rpc.mockResolvedValueOnce({ data: null, error: { code: '23514', details: 'stage_a_required' } });
+    const blocked = await request('outreach/draft-jobs', 'POST', { contactId: recordId, senderEmail: 'sender@example.test' });
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toMatchObject({ error: { reason: 'stage_a_required' } });
+    expect(rpc).toHaveBeenLastCalledWith('enqueue_outreach_draft', {
+      scope_id: workspaceId, target_contact_id: recordId, sender: 'sender@example.test',
+    });
+    from.mockReturnValueOnce(query({ role: 'Founder' }));
+    expect((await request('outreach/recipient-reviews', 'POST', {
+      contactId: recordId, subscriber: 'individual', legalBasis: 'legitimate_interests', evidence: 'Fixture',
+    })).status).toBe(400);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    from.mockReturnValueOnce(query({ role: 'Founder' }));
+    rpc.mockResolvedValueOnce({ data: recordId, error: null });
+    expect((await request('outreach/approvals', 'POST', { stage: 'email_approval', leadId, draftId: recordId, snapshotHash: 'a'.repeat(64) })).status).toBe(201);
+    expect(rpc).toHaveBeenLastCalledWith('record_pipeline_approval', expect.objectContaining({ approval_stage: 'email_approval', target_draft_id: recordId }));
+    expect(createAdminSupabaseClient).not.toHaveBeenCalled();
   });
 
   it('writes drafts and deals with caller scope and leaves trusted audit writes to database triggers', async () => {

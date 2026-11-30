@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react';
 import type { WorkspaceSession } from '../AuthWorkspaceGate.js';
 import { useLiveData } from '../live-workspace-data.js';
 import { LiveAiResearch } from './LiveAiResearch.js';
+import { hasDraftWork, LiveDraftWorkbench } from './LiveDraftWorkbench.js';
 import { choices, labelFor, PipelineCollection, PipelineForm, rowChoices, rowsFor,
   type Field, type Option, type PipelineRow, type Rows, type Save } from './PipelineForm.js';
 
@@ -20,7 +21,7 @@ function eligibleLead(lead: PipelineRow) {
 function approvedLead(lead: PipelineRow, approvals: PipelineRow[]) {
   const stageA = approvals.filter((row) => row.entity_id === lead.id && row.stage === 'lead_approval')
     .sort((a, b) => Date.parse(String(b.decided_at)) - Date.parse(String(a.decided_at)) || b.id.localeCompare(a.id))[0];
-  return eligibleLead(lead) && (stageA ? stageA.decision === 'approved' && stageA.invalidated_at === null : lead.lead_approved === true);
+  return eligibleLead(lead) && stageA?.decision === 'approved' && stageA.invalidated_at === null;
 }
 
 function PipelinePage({ title, description, state, children }: {
@@ -159,6 +160,10 @@ function CrmLead({ data, lead, role, busy, save, onDrafts }: {
       <ul className="live-pipeline-list">{notes.map((row) => <li key={row.id}>{String(row.body)}</li>)}</ul>
     </section>
     <section className="panel live-pipeline-panel"><div className="panel-heading"><h2>Two-stage approvals</h2></div>
+      {rowsFor(data, 'research').filter((row) => row.lead_id === lead.id).map((row) => <div key={row.id}>
+        <p>{String(row.summary)}</p>
+        <p>Opportunity {String(row.opportunity_score)}/100 · Confidence {String(row.confidence_score)}/100</p>
+      </div>)}
       <p>{isApproved ? 'Stage A approved' : 'Stage A review required before drafting.'}</p>
       <button type="button" className="button button-primary" disabled={!canManageTeam(role) || busy || isApproved || !eligibleLead(lead)}
         onClick={() => { void save('POST', 'approvals', { stage: 'lead_approval', leadId: lead.id }); }}>Approve Stage A</button>
@@ -198,7 +203,7 @@ export function LiveCrm({ session, onAddLead, onDrafts }: ViewProps & { onAddLea
 }
 
 export function LiveOutreach({ session, onAddLead }: ViewProps & { onAddLead: () => void }) {
-  const state = useLiveData<Rows>(session, 'outreach');
+  const state = useLiveData<Rows>(session, 'outreach', hasDraftWork);
   return <PipelinePage title="Outreach & Sales" description="Manage drafts, suppressions, and sales records for this workspace." state={state}>
     {(data) => {
       const leads = rowChoices(rowsFor(data, 'leads'), 'company_name');
@@ -208,24 +213,8 @@ export function LiveOutreach({ session, onAddLead }: ViewProps & { onAddLead: ()
       const financial = (name: string, label: string): Field => ({ ...required(name, label, 'number'), initial: 0 });
       return <div className="live-pipeline-grid">
         {!leads.length && <button type="button" className="button button-quiet" onClick={onAddLead}>Go to Lead Discovery</button>}
-        {write && leads.length > 0 && approved.length === 0 && <p>Approve Stage A in CRM before creating an email draft.</p>}
-        <PipelineCollection title="Email drafts and queue" path="drafts" records={rowsFor(data, 'drafts')} recordLabel={(row) => labelFor(row, 'subject')}
-          write={write && approved.length > 0} save={state.save}
-          canEditRecord={(draft) => approved.some((leadRow) => leadRow.id === draft.lead_id) &&
-            ['draft', 'approved', 'queued', 'blocked', 'failed'].includes(String(draft.status))} fields={[
-            link('leadId', 'Approved lead', rowChoices(approved, 'company_name'), true, true),
-            required('senderEmail', 'Sender email', 'email'), required('recipientEmail', 'Recipient email', 'email'),
-            required('subject', 'Subject'), required('body', 'Message body', 'textarea'),
-            { name: 'scheduledFor', label: 'Scheduled for', type: 'datetime-local' },
-          ]}>
-          {(draft) => <>
-            <p>{String(draft.status)} · {draft.email_approved ? 'Stage B approved' : 'Stage B review required'}</p>
-            {write && (draft.status === 'approved' || draft.status === 'queued') && <button type="button" className="button button-quiet"
-              onClick={() => { void state.save('POST', `drafts/${draft.id}/${draft.status === 'queued' ? 'cancel' : 'queue'}`); }}>
-              {draft.status === 'queued' ? 'Cancel queue request' : 'Queue approved draft'}
-            </button>}
-          </>}
-        </PipelineCollection>
+        <LiveDraftWorkbench data={data} approved={approved} sales={write} manager={canManageTeam(session.actorRole)}
+          save={state.save} refresh={state.reload} />
         <PipelineCollection title="Suppression entries" path="suppressions" records={rowsFor(data, 'suppressions')}
           recordLabel={(row) => labelFor(row, 'email_or_domain')} write={write} save={state.save} allowEdit={false} fields={[
             required('emailOrDomain', 'Email or domain'), required('reason', 'Suppression reason'), { ...required('source', 'Source'), initial: 'manual' },

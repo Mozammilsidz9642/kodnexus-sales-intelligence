@@ -44,7 +44,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0011', async (t) => {
+test('Supabase database migrations 0001–0012', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -53,6 +53,8 @@ test('Supabase database migrations 0001–0011', async (t) => {
     await applySql(db, `../migrations/${migration}`);
   }
   await applySql(db, 'fixtures.sql');
+  // Seed legacy queue rows before applying the stricter outreach write guards.
+  await applySql(db, '../migrations/0012_outreach_drafting_guardrails.sql');
   const { rows: [workspaceA, workspaceB] } = await db.query('select * from fixture_ids order by label');
 
   await t.test('both authenticated founders see only their own rows in all 23 tables', async () => {
@@ -126,7 +128,7 @@ test('Supabase database migrations 0001–0011', async (t) => {
   for (const [table, column, foreignId] of crossWorkspaceLinks) {
     await t.test(`${table}.${column} rejects a foreign workspace reference`, async () => {
       await assert.rejects(db.query(`update public.${table} set ${column} = $1 where workspace_id = $2`,
-        [workspaceB[foreignId], workspaceA.workspace_id]), { code: '23503' });
+        [workspaceB[foreignId], workspaceA.workspace_id]), { code: table === 'email_drafts_and_queue' ? '23514' : '23503' });
     });
   }
 
@@ -139,7 +141,7 @@ test('Supabase database migrations 0001–0011', async (t) => {
       { code: '23505' });
   });
 
-  await t.test('a dispatch key is unique within each workspace', async () => {
+  await t.test('dispatch keys can repeat across workspaces and pre-approved inserts are rejected', async () => {
     const { rows } = await db.query(`select workspace_id from public.email_drafts_and_queue
       where send_key = 'fixture-send-key' order by workspace_id`);
     assert.deepEqual(rows.map((row) => row.workspace_id), [workspaceA.workspace_id, workspaceB.workspace_id].sort());
@@ -151,7 +153,7 @@ test('Supabase database migrations 0001–0011', async (t) => {
       select workspace_id, lead_id, sender_email, recipient_email, subject, body,
         content_hash, approved_snapshot_hash, email_approved, status, send_key
       from public.email_drafts_and_queue where id = $1
-    `, [workspaceA.outreach_id]), { code: '23505' });
+    `, [workspaceA.outreach_id]), { code: '23514' });
   });
 
   const createWorkspaceSql = 'select public.create_workspace_with_founder($1, $2, $3, $4) as result';
@@ -213,11 +215,14 @@ test('Supabase database migrations 0001–0011', async (t) => {
 
   await t.test('pipeline approvals, queue compliance, and edit invalidation are enforced in PostgreSQL', async () => {
     const { user_id: userId, workspace_id: workspaceId } = workspaceA;
+    await db.query("update public.campaigns set status = 'Active' where id = $1", [workspaceA.campaign_id]);
     const { rows: [lead] } = await asAuthenticated(db, userId, (tx) => tx.query(
-      "insert into public.leads (workspace_id, company_name) values ($1, 'Live test lead') returning id", [workspaceId]));
-    const draftSql = `insert into public.email_drafts_and_queue (workspace_id, lead_id, sender_email, recipient_email, subject, body)
-        values ($1, $2, 'sender@example.test', 'recipient@example.test', 'Reviewed subject', 'Draft body') returning id, content_hash`;
-    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(draftSql, [workspaceId, lead.id])), { code: '23514' });
+      "insert into public.leads (workspace_id, campaign_id, company_name) values ($1, $2, 'Live test lead') returning id", [workspaceId, workspaceA.campaign_id]));
+    const { rows: [contact] } = await db.query(`insert into public.lead_contacts (workspace_id,lead_id,email,source_ref)
+      values ($1,$2,'recipient@example.test','source fixture') returning id`, [workspaceId, lead.id]);
+    const draftSql = `insert into public.email_drafts_and_queue (workspace_id, lead_id, contact_id, sender_email, recipient_email, subject, body)
+        values ($1, $2, $3, 'sender@example.test', 'recipient@example.test', 'Reviewed subject', 'Draft body') returning id, content_hash`;
+    await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(draftSql, [workspaceId, lead.id, contact.id])), { code: '23514' });
     await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(
       "select public.record_pipeline_approval($1, $2, 'email_approval', $2, repeat('0',64))", [workspaceId, lead.id])), { code: '23514' });
     await assert.rejects(asAuthenticated(db, workspaceB.user_id, (tx) => tx.query(
@@ -225,13 +230,13 @@ test('Supabase database migrations 0001–0011', async (t) => {
 
     const draft = await asAuthenticated(db, userId, async (tx) => {
       await tx.query("select public.record_pipeline_approval($1, $2, 'lead_approval')", [workspaceId, lead.id]);
-      const { rows: [saved] } = await tx.query(draftSql, [workspaceId, lead.id]);
+      await tx.query("select public.review_outreach_recipient($1, $2, 'corporate', 'legitimate_interests', 'Human review fixture')", [workspaceId, contact.id]);
+      const { rows: [saved] } = await tx.query(draftSql, [workspaceId, lead.id, contact.id]);
       await tx.query("select public.record_pipeline_approval($1, $2, 'email_approval', $3, $4)", [workspaceId, lead.id, saved.id, saved.content_hash]);
       return saved;
     });
     await assert.rejects(asAuthenticated(db, userId, (tx) => tx.query(
       "select public.request_pipeline_dispatch($1, $2, 'queue')", [workspaceId, draft.id])), { code: '23514' });
-    await db.query("update public.leads set legal_eligibility = 'Eligible' where id = $1", [lead.id]);
     await db.query('update public.workspaces set daily_send_cap = 10 where id = $1', [workspaceId]);
 
     const { rows: [edited] } = await asAuthenticated(db, userId, async (tx) => {
@@ -475,5 +480,106 @@ test('Supabase database migrations 0001–0011', async (t) => {
     assert.equal((await db.query("select action from public.audit_logs where entity_id = $1 and action = 'research_worker.completed'", [lead.id])).rows.length, 1);
     await scoped(user, enqueue, [scope, lead.id]);
     assert.equal((await db.query('select status from public.research_jobs where lead_id = $1', [lead.id])).rows[0].status, 'queued');
+  });
+  await t.test('grounded outreach drafts and dispatch obey recipient, approval, campaign and quota guardrails', async () => {
+    const scope = workspaceA.workspace_id;
+    const user = workspaceA.user_id;
+    const campaign = workspaceA.campaign_id;
+    const { rows: [lead] } = await db.query(`insert into public.leads (workspace_id,campaign_id,company_name,country)
+      values ($1,$2,'Outreach fixture','United Kingdom') returning id`, [scope, campaign]);
+    const { rows: [contact] } = await db.query(`insert into public.lead_contacts (workspace_id,lead_id,email,source_ref)
+      values ($1,$2,'office@team.outreach.example.test','Human-checked source fixture') returning id`, [scope, lead.id]);
+    const url = 'https://find-and-update.company-information.service.gov.uk/company/00000160';
+    await db.query(`insert into public.company_research (workspace_id,lead_id,summary,pain_points,tech_stack_signals,
+      buying_triggers,recommended_angle,target_personas,opportunity_score,confidence_score,provider,model,source_urls,raw_evidence_json)
+      values ($1,$2,'Registry evidence','{}','{}','{}','Ask about fit','{}',55,45,'gemini','fixture',array[$3],$4)`, [scope, lead.id, url,
+      { coverage: 'registry_only', sources: [{ id: 'registry-1', kind: 'registry', url }], citedIds: ['registry-1'] }]);
+
+    const dbCall = (sql, args, uid = user) => asAuthenticated(db, uid, (tx) => tx.query(sql, args));
+    const service = (sql, args) => db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      return tx.query(sql, args);
+    });
+    const enqueue = () => dbCall('select public.enqueue_outreach_draft($1,$2,$3) as result', [scope, contact.id, 'sender@example.test']);
+    const approveA = () => dbCall("select public.record_pipeline_approval($1,$2,'lead_approval')", [scope, lead.id]);
+    const review = (subscriber, basis) => dbCall('select public.review_outreach_recipient($1,$2,$3,$4,$5)',
+      [scope, contact.id, subscriber, basis, 'Documented provenance and lawful-basis fixture']);
+    await assert.rejects(enqueue(), { code: '23514', detail: 'stage_a_required' });
+    await approveA();
+    await assert.rejects(enqueue(), { code: '23514', detail: 'legal_ineligible' });
+    await assert.rejects(review('individual', 'legitimate_interests'), { code: '23514' });
+    await assert.rejects(review('unknown', 'consent'), { code: '23514' });
+    await review('corporate', 'legitimate_interests');
+    await assert.rejects(dbCall('select evidence from public.outreach_recipient_reviews', []), { code: '42501' });
+
+    await db.query("update public.leads set country = 'IN' where id = $1", [lead.id]);
+    await assert.rejects(enqueue(), { code: '23514', detail: 'india_excluded' });
+    await db.query("update public.leads set country = 'United Kingdom' where id = $1", [lead.id]);
+    await db.query('update public.campaigns set is_paused_manually = true where id = $1', [campaign]);
+    await assert.rejects(enqueue(), { code: '23514', detail: 'campaign_inactive' });
+    await db.query('update public.campaigns set is_paused_manually = false where id = $1', [campaign]);
+    const suppression = await db.query(`insert into public.suppression_entries (workspace_id,email_or_domain,reason,source)
+      values ($1,'outreach.example.test','Fixture','test') returning id`, [scope]);
+    await assert.rejects(enqueue(), { code: '23514', detail: 'suppressed' });
+    const suppressionId = suppression.rows[0].id;
+    await db.query('delete from public.suppression_entries where id = $1', [suppressionId]);
+    await db.query('update public.workspaces set emergency_kill_switch = true where id = $1', [scope]);
+    await assert.rejects(enqueue(), { code: '23514', detail: 'kill_switch' });
+    await db.query('update public.workspaces set emergency_kill_switch = false where id = $1', [scope]);
+
+    const queued = (await enqueue()).rows[0].result;
+    await assert.rejects(enqueue(), { code: '23505' });
+    assert.equal((await dbCall('select id from public.outreach_draft_jobs where workspace_id = $1', [scope], workspaceB.user_id)).rows.length, 0);
+    await assert.rejects(dbCall('select public.claim_outreach_draft($1)', [scope]), { code: '42501' });
+    const claimed = (await service('select public.claim_outreach_draft($1) as result', [scope])).rows[0].result;
+    assert.equal(claimed.jobId, queued.id);
+    assert.equal(claimed.recipient, undefined);
+    const lease = [scope, claimed.jobId, claimed.leaseToken];
+    const reserve = async (provider, cost) =>
+      (await service('select public.reserve_outreach_quota($1,$2,$3,$4,$5) as result', [...lease, provider, cost])).rows[0].result;
+    await db.query("update public.ai_provider_quotas set requests_limit = requests_used, resets_at = now() + interval '1 day' where workspace_id = $1 and provider = 'groq'", [scope]);
+    assert.equal((await reserve('groq', 120)).reason, 'quota');
+    await db.query("update public.ai_provider_quotas set requests_limit = requests_used + 1 where workspace_id = $1 and provider = 'groq'", [scope]);
+    assert.equal((await reserve('groq', 120)).state, 'reserved');
+    await assert.rejects(reserve('groq', 120), { code: '23514' });
+    const output = { subject: 'Pilot sample', body: 'Grounded fixture', followUpAngle: 'Ask about fit', citations: [url] };
+    const persist = (data) => service('select public.persist_outreach_draft($1,$2,$3,$4,$5,$6) as result',
+      [...lease, 'groq', 'fixture', data]);
+    await assert.rejects(persist({ ...output, citations: ['https://invented.example.test'] }), { code: '23514' });
+    const result = (await persist(output)).rows[0].result;
+    assert.equal(result.state, 'completed');
+    await assert.rejects(persist(output), { code: '40001' });
+    const read = async () => (await db.query('select * from public.email_drafts_and_queue where id = $1', [result.draftId])).rows[0];
+    assert.equal((await read()).status, 'draft');
+    assert.equal((await read()).recipient_source_ref, 'Human-checked source fixture');
+    const dispatch = () => dbCall("select public.request_pipeline_dispatch($1,$2,'queue')", [scope, result.draftId]);
+    await assert.rejects(dispatch(), { code: '23514' });
+    await assert.rejects(service(`update public.email_drafts_and_queue
+      set status = 'sent', email_approved = true, approved_snapshot_hash = content_hash, send_key = 'invalid', sent_at = now()
+      where id = $1`, [result.draftId]), { code: '23514', detail: 'stage_b_required' });
+    await dbCall("select public.record_pipeline_approval($1,$2,'email_approval',$3,$4)", [scope, lead.id, result.draftId, (await read()).content_hash]);
+    await db.query('update public.workspaces set daily_send_cap = 0 where id = $1', [scope]);
+    await assert.rejects(dispatch(), { code: '23514' });
+    await db.query('update public.workspaces set daily_send_cap = 20 where id = $1', [scope]);
+    await dispatch();
+    const duplicate = (await dbCall(`insert into public.email_drafts_and_queue
+      (workspace_id,lead_id,contact_id,sender_email,recipient_email,subject,body)
+      select workspace_id,lead_id,contact_id,sender_email,recipient_email,subject,body
+      from public.email_drafts_and_queue where id = $1 returning id, content_hash`, [result.draftId])).rows[0];
+    await dbCall("select public.record_pipeline_approval($1,$2,'email_approval',$3,$4)", [scope, lead.id, duplicate.id, duplicate.content_hash]);
+    await assert.rejects(dbCall("select public.request_pipeline_dispatch($1,$2,'queue')", [scope, duplicate.id]), { code: '23505' });
+    await db.query(`insert into public.suppression_entries (workspace_id,email_or_domain,reason,source)
+      values ($1,'office@team.outreach.example.test','Fixture','test')`, [scope]);
+    const compliance = (await dbCall('select block_reason,suppressed from public.outreach_draft_compliance where id = $1', [result.draftId])).rows[0];
+    assert.deepEqual(compliance, { block_reason: 'suppressed', suppressed: true });
+    assert.equal((await dbCall('select id from public.outreach_draft_compliance where id = $1', [result.draftId], workspaceB.user_id)).rows.length, 0);
+    await assert.rejects(service("update public.email_drafts_and_queue set status = 'sending' where id = $1", [result.draftId]), { code: '23514', detail: 'suppressed' });
+    await dbCall("select public.request_pipeline_dispatch($1,$2,'cancel')", [scope, result.draftId]);
+    await db.query("delete from public.suppression_entries where workspace_id = $1 and email_or_domain = 'office@team.outreach.example.test'", [scope]);
+    await review('corporate', 'legitimate_interests');
+    assert.equal((await read()).status, 'draft');
+    await assert.rejects(dispatch(), { code: '23514' });
+    assert.equal((await db.query("select action from public.audit_logs where entity_id = $1 and action = 'outreach_worker.completed'", [lead.id])).rows.length, 1);
+    assert.equal((await db.query("select event_type from public.lead_activity_events where lead_id = $1 and event_type = 'outreach_worker.completed'", [lead.id])).rows.length, 1);
   });
 });

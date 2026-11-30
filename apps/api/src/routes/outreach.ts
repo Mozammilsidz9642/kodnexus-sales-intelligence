@@ -1,12 +1,16 @@
 import {
+  canManageTeam,
   canWrite,
   dealSchema,
+  draftGenerationSchema,
   emailReplySchema,
   evaluatePreSendCompliance,
   followUpTaskSchema,
+  liveApprovalSchema,
   liveDraftSchema,
   meetingSchema,
   preSendComplianceSchema,
+  recipientReviewSchema,
   suppressionEntrySchema,
 } from '@kodnexus/shared';
 import { Hono } from 'hono';
@@ -32,15 +36,19 @@ export function createOutreachRoutes(resolveActor?: ResolveActor) {
   const withRole = roleContext(resolveActor);
   const routes = new Hono<RoleContextEnv>();
   const sales = pipelineWrite(canManageSales);
-  const drafts = { table: 'email_drafts_and_queue', schema: liveDraftSchema, immutable: ['leadId', 'contactId'] };
+  const drafts = { table: 'email_drafts_and_queue', schema: liveDraftSchema, immutable: ['leadId'] };
   const tasks = { table: 'follow_up_tasks', schema: followUpTaskSchema, immutable: ['leadId'] };
   const meetings = { table: 'meetings', schema: meetingSchema, immutable: ['leadId'] };
   const deals = { table: 'deals', schema: dealSchema, immutable: ['leadId'] };
 
   routes.get('/outreach', withRole, requireLiveWorkspace, readPipeline({
     leads: leadRead,
-    approvals: { table: 'approval_records', newestBy: 'decided_at', columns: 'id,entity_id,stage,decision,decided_at,invalidated_at' },
-    drafts: { table: drafts.table, newestBy: 'created_at', columns: 'id,lead_id,contact_id,sender_email,recipient_email,subject,body,scheduled_for,status,content_hash,email_approved,sent_at' },
+    approvals: { table: 'approval_records', newestBy: 'decided_at', columns: 'id,entity_id,draft_id,stage,decision,snapshot_hash,decided_at,invalidated_at' },
+    drafts: { table: drafts.table, newestBy: 'created_at', columns: 'id,lead_id,contact_id,sender_email,recipient_email,subject,body,scheduled_for,status,content_hash,email_approved,sent_at,recipient_source_ref,generation_provider,generation_model,follow_up_angle,personalization_citations' },
+    compliance: { table: 'outreach_draft_compliance', newestBy: 'created_at', columns: 'id,block_reason,suppressed' },
+    contacts: { table: 'lead_contacts', newestBy: 'created_at', columns: 'id,lead_id,email,source_ref,verification_status' },
+    recipientReviews: { table: 'outreach_recipient_reviews', newestBy: 'reviewed_at', columns: 'id,contact_id,email,source_ref,subscriber_type,basis,reviewed_at' },
+    draftJobs: { table: 'outreach_draft_jobs', newestBy: 'updated_at', columns: 'id,lead_id,contact_id,status,error_code,next_attempt_at' },
     suppressions: { table: 'suppression_entries', newestBy: 'created_at', columns: 'id,email_or_domain,reason,source' },
     tasks: { table: tasks.table, newestBy: 'created_at', columns: 'id,lead_id,title,due_date,status,assigned_to_member_id' },
     meetings: { table: meetings.table, newestBy: 'created_at', columns: 'id,lead_id,title,scheduled_at,timezone,meeting_url,status,notes,assigned_to_member_id' },
@@ -48,6 +56,44 @@ export function createOutreachRoutes(resolveActor?: ResolveActor) {
   }));
   routes.post('/outreach/drafts', withRole, requireLiveWorkspace, sales, writePipeline(drafts));
   routes.patch('/outreach/drafts/:id', withRole, requireLiveWorkspace, sales, writePipeline(drafts));
+  routes.post('/outreach/recipient-reviews', withRole, requireLiveWorkspace, pipelineWrite(canManageTeam), async (c) => {
+    const input = recipientReviewSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!input.success) return c.json(invalidPipelinePayload, 400);
+    const { contactId, subscriber, legalBasis, evidence } = input.data;
+    const { data, error } = await c.var.liveClient!.rpc('review_outreach_recipient', {
+      scope_id: c.var.roleContext.workspaceId!, target_contact_id: contactId,
+      subscriber, legal_basis: legalBasis, review_evidence: evidence,
+    });
+    if (error?.code === '23514') return c.json({ error: { code: 'RECIPIENT_REVIEW_CONFLICT',
+      message: 'Record the recipient’s email and provenance and review the subscriber type and lawful basis.' } }, 409);
+    if (error || !data) return databaseFailure(c, error);
+    return c.json({ data: { id: data } }, 201);
+  });
+  routes.post('/outreach/draft-jobs', withRole, requireLiveWorkspace, sales, async (c) => {
+    const input = draftGenerationSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!input.success) return c.json(invalidPipelinePayload, 400);
+    const { data, error } = await c.var.liveClient!.rpc('enqueue_outreach_draft', {
+      scope_id: c.var.roleContext.workspaceId!, target_contact_id: input.data.contactId, sender: input.data.senderEmail,
+    });
+    if (error?.code === '23514') return c.json({ error: { code: 'DRAFTING_BLOCKED',
+      message: 'Drafting requires Stage A, saved AI research, an active campaign and a cleared recipient.',
+      reason: error.details } }, 409);
+    if (error || !data) return databaseFailure(c, error);
+    return c.json({ data }, 202);
+  });
+  routes.post('/outreach/approvals', withRole, requireLiveWorkspace, pipelineWrite(canManageTeam), async (c) => {
+    const input = liveApprovalSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!input.success || input.data.stage !== 'email_approval') return c.json(invalidPipelinePayload, 400);
+    const { leadId, draftId, snapshotHash, stage } = input.data;
+    const { data, error } = await c.var.liveClient!.rpc('record_pipeline_approval', {
+      scope_id: c.var.roleContext.workspaceId!, target_lead_id: leadId, approval_stage: stage,
+      target_draft_id: draftId, expected_hash: snapshotHash,
+    });
+    if (error?.code === '23514') return c.json({ error: { code: 'APPROVAL_CONFLICT',
+      message: 'Stage B requires a current Stage A approval, eligible recipient and draft snapshot.' } }, 409);
+    if (error || !data) return databaseFailure(c, error);
+    return c.json({ data: { id: data } }, 201);
+  });
   for (const command of ['queue', 'cancel'] as const) {
     routes.post(`/outreach/drafts/:id/${command}`, withRole, requireLiveWorkspace, sales, async (c) => {
       const id = parseUuid(c.req.param('id'));

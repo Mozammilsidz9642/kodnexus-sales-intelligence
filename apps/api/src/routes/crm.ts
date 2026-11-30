@@ -57,6 +57,7 @@ export function createCrmRoutes(resolveActor?: ResolveActor) {
     tags: { table: 'lead_tags', columns: 'id,lead_id,tag_label' },
     activities: { table: 'lead_activity_events', newestBy: 'created_at', columns: 'id,lead_id,description,event_type,created_at' },
     approvals: { table: 'approval_records', newestBy: 'decided_at', columns: 'id,entity_id,draft_id,stage,decision,snapshot_hash,decided_at,invalidated_at' },
+    research: { table: 'company_research', newestBy: 'updated_at', columns: 'id,lead_id,summary,opportunity_score,confidence_score,source_urls' },
     drafts: { table: 'email_drafts_and_queue', newestBy: 'created_at', columns: 'id,lead_id,contact_id,sender_email,recipient_email,subject,body,scheduled_for,status,content_hash,email_approved' },
   }));
   routes.patch('/crm/leads/:id', withRole, requireLiveWorkspace, operator,

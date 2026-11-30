@@ -29,6 +29,12 @@ export const liveLeadUpdateSchema = z.strictObject({
 });
 export const liveNoteSchema = z.strictObject({ leadId: z.uuid(), body: z.string().trim().min(1) });
 export const liveDraftSchema = emailSnapshotSchema.extend({ leadId: z.uuid(), contactId: z.uuid().nullable().default(null) });
+export const draftGenerationSchema = z.strictObject({ contactId: z.uuid(), senderEmail: z.email().max(254) });
+export const recipientReviewSchema = z.strictObject({
+  contactId: z.uuid(), subscriber: z.enum(['corporate', 'individual', 'unknown']),
+  legalBasis: z.enum(['consent', 'legitimate_interests', 'blocked']), evidence: z.string().trim().min(1).max(1500),
+}).refine(({ subscriber, legalBasis }) => legalBasis === 'blocked' ||
+  subscriber === 'corporate' || (subscriber === 'individual' && legalBasis === 'consent'));
 export const liveApprovalSchema = z.discriminatedUnion('stage', [
   z.strictObject({ stage: z.literal('lead_approval'), leadId: z.uuid() }),
   z.strictObject({ stage: z.literal('email_approval'), leadId: z.uuid(), draftId: z.uuid(),
