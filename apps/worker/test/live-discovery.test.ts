@@ -40,7 +40,8 @@ it('records a rate-limit retry using a credential fingerprint and the current re
   const rpc = vi.fn<Rpc>().mockResolvedValueOnce(claim).mockResolvedValueOnce({ state: 'reserved', revision: 8 })
     .mockResolvedValueOnce({ state: 'queued' });
   const fetchPage = vi.fn<typeof fetchCompaniesHousePage>().mockRejectedValue(new DiscoveryError('provider_rate_limited', 120));
-  await expect(runLiveDiscovery('workspace', 'fixture-secret', { rpc, fetchPage })).resolves.toEqual({ state: 'queued' });
+  await expect(runLiveDiscovery('workspace', 'fixture-secret', { rpc, fetchPage }))
+    .resolves.toEqual({ state: 'queued', reason: 'provider_rate_limited' });
   expect(rpc).toHaveBeenLastCalledWith('fail_discovery_attempt', expect.objectContaining({
     expected_revision: 8, credential_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
     reason_code: 'provider_rate_limited', retry_seconds: 120, rate_limited: true,

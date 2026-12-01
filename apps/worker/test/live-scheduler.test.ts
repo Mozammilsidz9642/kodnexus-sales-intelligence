@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { StaleLease, type Rpc } from '../src/live-discovery.js';
+import { createDiscoveryRpc, StaleLease, type Rpc } from '../src/live-discovery.js';
 import { executeWorkerRun, runScheduler, WorkerConfigurationError } from '../src/live-scheduler.js';
 
 it('uses the database lease before work and resumes deferred jobs at later ticks', async () => {
@@ -49,4 +49,45 @@ it('records a worker failure and lets other due workers keep running', async () 
     { task: 'discovery', state: 'failed', failure: 'configuration_missing' },
     { task: 'research', state: 'completed' }, { task: 'draft', state: 'idle' }, { task: 'delivery', state: 'reconciled' },
   ]);
+});
+
+it('accepts the real scalar PostgREST completion response for all four scheduler tasks', async () => {
+  const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+    const route = String(url).split('/').at(-1);
+    switch (route) {
+      case 'claim_worker_run': {
+        const { task } = JSON.parse(String(init?.body));
+        return Response.json({ state: 'claimed', token: 'lease', action: task === 'delivery' ? 'reconcile' : 'run' });
+      }
+      case 'renew_worker_run': return Response.json({ allowed: true });
+      case 'reconcile_scheduled_delivery': return Response.json({ state: 'reconciled', recovered: 0 });
+      case 'finish_worker_run': return Response.json(true);
+      default: throw new Error('Unexpected test route');
+    }
+  });
+  const report = vi.fn();
+  await runScheduler('workspace', createDiscoveryRpc('https://project.example.test', 'sb_secret_fixture', fetcher), {
+    discovery: async () => ({ state: 'failed', reason: 'unsupported_icp' }),
+    research: async () => ({ claimed: 1, completed: 1 }),
+    draft: async () => ({ claimed: 0 }),
+  }, { once: true, signal: new AbortController().signal, report });
+  expect(report.mock.calls.map(([result]) => result)).toEqual([
+    { task: 'discovery', state: 'failed', failure: 'worker_failed', reason: 'unsupported_icp' },
+    { task: 'research', state: 'completed' }, { task: 'draft', state: 'idle' }, { task: 'delivery', state: 'reconciled' },
+  ]);
+});
+
+it('reports the failed RPC and safe error code without exposing the response details', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+    code: 'PGRST202', message: 'fixture-private-response',
+  }, { status: 404 }));
+  const job = vi.fn();
+  const report = vi.fn();
+  await runScheduler('workspace', createDiscoveryRpc('https://project.example.test', 'sb_secret_fixture', fetcher), {
+    discovery: job, research: job, draft: job,
+  }, { once: true, signal: new AbortController().signal, report });
+  expect(job).not.toHaveBeenCalled();
+  expect(report).toHaveBeenNthCalledWith(1, { task: 'discovery', state: 'database_unavailable',
+    operation: 'claim_worker_run', databaseCode: 'PGRST202', httpStatus: 404 });
+  expect(JSON.stringify(report.mock.calls)).not.toContain('fixture-private-response');
 });

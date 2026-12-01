@@ -5,6 +5,12 @@ import { normalizeDomain } from './dedup.js';
 
 export type Rpc = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
+export class WorkerDatabaseError extends Error {
+  constructor(readonly operation: string, readonly reason: string, readonly httpStatus?: number) {
+    super(`Supabase RPC ${operation} failed (${reason})`);
+  }
+}
+
 export function createDiscoveryRpc(projectUrl: string, serviceKey: string, fetcher = fetch): Rpc {
   const origin = new URL(projectUrl);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname);
@@ -22,14 +28,21 @@ export function createDiscoveryRpc(projectUrl: string, serviceKey: string, fetch
           ...(serviceKey.startsWith('eyJ') ? { Authorization: `Bearer ${serviceKey}` } : {}) },
         body: JSON.stringify(args), signal: AbortSignal.timeout(20_000), redirect: 'error' });
     } catch {
-      throw new Error('Discovery database is unavailable');
+      throw new WorkerDatabaseError(name, 'request_failed');
     }
     const data: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
-      if (data && typeof data === 'object' && 'code' in data && data.code === '40001') throw new StaleLease();
-      throw new Error('Discovery database operation failed');
+      const code = data && typeof data === 'object' && 'code' in data && typeof data.code === 'string'
+        && /^(?:[0-9A-Z]{5}|PGRST[0-9]{3})$/.test(data.code) ? data.code : undefined;
+      if (code === '40001') throw new StaleLease();
+      throw new WorkerDatabaseError(name, code ?? 'http_error', response.status);
     }
-    return record(data);
+    // PostgREST returns a JSON scalar for the boolean lease-completion RPC.
+    if (name === 'finish_worker_run' && data === true) return { finished: true };
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new WorkerDatabaseError(name, 'invalid_response');
+    }
+    return data as Record<string, unknown>;
   };
 }
 
@@ -50,6 +63,7 @@ export async function runLiveDiscovery(workspaceId: string, apiKey: string, depe
 }) {
   const { rpc, fetchPage = fetchCompaniesHousePage, wait = sleep } = dependencies;
   const claim = await rpc('claim_discovery_work', { scope_id: workspaceId });
+  if (claim.state === 'failed') return { ...claim, reason: 'retry_budget_exhausted' };
   if (claim.state !== 'running') return claim;
   if (typeof claim.jobId !== 'string' || typeof claim.leaseToken !== 'string') throw new Error('Invalid discovery lease');
   const lease = { scope_id: workspaceId, target_job_id: claim.jobId, token: claim.leaseToken, expected_revision: count(claim.revision) };
@@ -80,8 +94,10 @@ export async function runLiveDiscovery(workspaceId: string, apiKey: string, depe
     if (error instanceof StaleLease) return { state: 'stale_lease' };
     const failure = error instanceof DiscoveryError ? error : new DiscoveryError('worker_error', 15);
     try {
-      return await rpc('fail_discovery_attempt', { ...lease, credential_hash: credentialHash, reason_code: failure.reason,
+      const result = await rpc('fail_discovery_attempt', { ...lease, credential_hash: credentialHash, reason_code: failure.reason,
         retry_seconds: failure.retrySeconds, rate_limited: failure.reason === 'provider_rate_limited' });
+      return { ...result, reason: failure.reason,
+        ...(error instanceof WorkerDatabaseError ? { operation: error.operation, databaseCode: error.reason } : {}) };
     } catch (recordError) {
       if (recordError instanceof StaleLease) return { state: 'stale_lease' };
       throw recordError;
