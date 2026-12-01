@@ -4,6 +4,7 @@ import type { WorkspaceSession } from '../AuthWorkspaceGate.js';
 import { useLiveData } from '../live-workspace-data.js';
 import { LiveAiResearch } from './LiveAiResearch.js';
 import { hasDraftWork, LiveDraftWorkbench } from './LiveDraftWorkbench.js';
+import { LiveDeliveryInbox } from './LiveDeliveryInbox.js';
 import { choices, labelFor, PipelineCollection, PipelineForm, rowChoices, rowsFor,
   type Field, type Option, type PipelineRow, type Rows, type Save } from './PipelineForm.js';
 
@@ -215,11 +216,12 @@ export function LiveOutreach({ session, onAddLead }: ViewProps & { onAddLead: ()
         {!leads.length && <button type="button" className="button button-quiet" onClick={onAddLead}>Go to Lead Discovery</button>}
         <LiveDraftWorkbench data={data} approved={approved} sales={write} manager={canManageTeam(session.actorRole)}
           save={state.save} refresh={state.reload} />
+        <LiveDeliveryInbox data={data} sales={write} save={state.save} />
         <PipelineCollection title="Suppression entries" path="suppressions" records={rowsFor(data, 'suppressions')}
           recordLabel={(row) => labelFor(row, 'email_or_domain')} write={write} save={state.save} allowEdit={false} fields={[
             required('emailOrDomain', 'Email or domain'), required('reason', 'Suppression reason'), { ...required('source', 'Source'), initial: 'manual' },
           ]}>
-          {(entry) => <><p>{String(entry.reason)} · {String(entry.source)}</p>{write && (
+          {(entry) => <><p>{String(entry.reason)} · {String(entry.source)}</p>{write && entry.source !== 'delivery_inbound' && (
             <button type="button" className="button button-quiet" onClick={() => { void state.save('DELETE', `suppressions/${entry.id}`); }}>Remove suppression</button>
           )}</>}
         </PipelineCollection>

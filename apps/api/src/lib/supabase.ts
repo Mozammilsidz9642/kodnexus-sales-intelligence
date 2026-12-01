@@ -8,6 +8,8 @@ export type SupabaseEnv = {
   SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   SUPABASE_SECRET_KEY?: string;
+  OUTREACH_WEBHOOK_SECRET?: string;
+  RESEND_WEBHOOK_SECRET?: string;
 };
 
 const urlKeys = ['SUPABASE_URL'] as const;
@@ -33,7 +35,7 @@ function loadLocalSupabaseEnv(): void {
     return;
   }
 
-  for (const keys of [urlKeys, publicKeyNames, adminKeyNames]) {
+  for (const keys of [urlKeys, publicKeyNames, adminKeyNames, ['OUTREACH_WEBHOOK_SECRET'], ['RESEND_WEBHOOK_SECRET']] as const) {
     // A runtime alias takes priority even if the file uses the primary name.
     if (readFrom(process.env, keys)) continue;
     for (const key of keys) {

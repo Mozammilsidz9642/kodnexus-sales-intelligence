@@ -14,7 +14,8 @@ const reasons: Record<string, string> = {
   research_required: 'Saved AI research required',
 };
 
-export const hasDraftWork = (data: Rows) => rowsFor(data, 'draftJobs').some(({ status }) => status === 'queued' || status === 'running');
+export const hasDraftWork = (data: Rows) => rowsFor(data, 'draftJobs').some(({ status }) => status === 'queued' || status === 'running') ||
+  rowsFor(data, 'drafts').some(({ status }) => status === 'queued' || status === 'sending');
 
 export function LiveDraftWorkbench({ data, approved, sales, manager, save, refresh }: {
   data: Rows; approved: PipelineRow[]; sales: boolean; manager: boolean; save: Save; refresh: () => void;

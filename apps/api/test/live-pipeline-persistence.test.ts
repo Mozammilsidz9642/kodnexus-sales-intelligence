@@ -43,7 +43,7 @@ describe('live pipeline persistence', () => {
     ['research', ['leads', 'company_research_findings', 'company_research', 'research_jobs', 'ai_provider_quotas', 'lead_contacts']],
     ['crm', ['leads', 'workspace_members', 'lead_notes', 'lead_tags', 'lead_activity_events', 'approval_records', 'company_research', 'email_drafts_and_queue']],
     ['outreach', ['leads', 'approval_records', 'email_drafts_and_queue', 'outreach_draft_compliance', 'lead_contacts', 'outreach_recipient_reviews',
-      'outreach_draft_jobs', 'suppression_entries', 'follow_up_tasks', 'meetings', 'deals']],
+      'outreach_draft_jobs', 'outbound_deliveries', 'outreach_inbound_events', 'email_replies', 'suppression_entries', 'follow_up_tasks', 'meetings', 'deals']],
   ])('scopes every %s read to the verified workspace', async (path, tables) => {
     const reads = tables.map(() => query([]));
     for (const read of reads) from.mockReturnValueOnce(read);
@@ -123,6 +123,19 @@ describe('live pipeline persistence', () => {
     rpc.mockResolvedValueOnce({ data: recordId, error: null });
     expect((await request('outreach/approvals', 'POST', { stage: 'email_approval', leadId, draftId: recordId, snapshotHash: 'a'.repeat(64) })).status).toBe(201);
     expect(rpc).toHaveBeenLastCalledWith('record_pipeline_approval', expect.objectContaining({ approval_stage: 'email_approval', target_draft_id: recordId }));
+    expect(createAdminSupabaseClient).not.toHaveBeenCalled();
+  });
+
+  it('records inbound events with verified caller scope and blocks Viewer submissions', async () => {
+    const input = { deliveryId: leadId, eventId: recordId, kind: 'hard_bounce', excerpt: 'Fixture' };
+    rpc.mockResolvedValueOnce({ data: { state: 'recorded', id: recordId }, error: null });
+    expect((await request('outreach/inbound', 'POST', input)).status).toBe(201);
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('record_outreach_inbound', {
+      scope_id: workspaceId, target_delivery: leadId, external_event: recordId, event_kind: 'hard_bounce', excerpt: 'Fixture',
+    });
+    from.mockReturnValueOnce(query({ role: 'Viewer' }));
+    expect((await request('outreach/inbound', 'POST', input)).status).toBe(403);
+    expect(rpc).toHaveBeenCalledOnce();
     expect(createAdminSupabaseClient).not.toHaveBeenCalled();
   });
 

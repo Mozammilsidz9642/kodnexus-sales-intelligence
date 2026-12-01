@@ -30,6 +30,24 @@ export const liveLeadUpdateSchema = z.strictObject({
 export const liveNoteSchema = z.strictObject({ leadId: z.uuid(), body: z.string().trim().min(1) });
 export const liveDraftSchema = emailSnapshotSchema.extend({ leadId: z.uuid(), contactId: z.uuid().nullable().default(null) });
 export const draftGenerationSchema = z.strictObject({ contactId: z.uuid(), senderEmail: z.email().max(254) });
+export const OUTREACH_INBOUND_KINDS = ['reply', 'interested', 'hard_bounce', 'complaint', 'unsubscribe'] as const;
+export const manualInboundSchema = z.strictObject({
+  deliveryId: z.uuid(), eventId: z.uuid(), kind: z.enum(OUTREACH_INBOUND_KINDS),
+  excerpt: z.string().trim().max(1500).nullish(),
+});
+export const outreachRelayEventSchema = z.strictObject({
+  eventId: z.string().trim().min(1).max(200),
+  provider: z.enum(['resend', 'smtp']),
+  providerMessageId: z.string().trim().min(1).max(255),
+  recipient: z.email().max(254),
+  kind: z.enum([...OUTREACH_INBOUND_KINDS, 'delivered']),
+  excerpt: z.string().trim().max(1500).nullish(),
+});
+export const resendEventEnvelopeSchema = z.object({ type: z.string(), data: z.object({
+  email_id: z.string().trim().min(1).max(255), to: z.array(z.email()).length(1),
+  bounce: z.object({ type: z.string() }).optional(),
+}) });
+export type OutreachRelayEvent = z.infer<typeof outreachRelayEventSchema>;
 export const recipientReviewSchema = z.strictObject({
   contactId: z.uuid(), subscriber: z.enum(['corporate', 'individual', 'unknown']),
   legalBasis: z.enum(['consent', 'legitimate_interests', 'blocked']), evidence: z.string().trim().min(1).max(1500),
