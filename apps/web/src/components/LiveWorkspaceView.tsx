@@ -8,6 +8,7 @@ import type { View } from '../WorkspaceShell.js';
 import type { Member } from '../workspace.js';
 import type { WorkspaceSession } from './AuthWorkspaceGate.js';
 import { useLiveData } from './live-workspace-data.js';
+import { LiveWorkerStatus } from './LiveWorkerStatus.js';
 import { LiveCrm, LiveDiscovery, LiveOutreach, LiveResearch } from './pipeline/LivePipelineViews.js';
 
 type FoundationData = {
@@ -86,6 +87,7 @@ function LiveFoundation({ session }: { session: WorkspaceSession }) {
 export function LiveWorkspaceView({ view, session, workspaceName, onNavigate }: {
   view: View; session: WorkspaceSession; workspaceName: string; onNavigate: (view: View) => void;
 }) {
+  const [showWorkers, setShowWorkers] = useState(false);
   if (view === 'Company & Campaigns') return <LiveCompany session={session} />;
   if (view === 'Team & Audit') return <LiveFoundation session={session} />;
   if (view === 'Lead Discovery') return <LiveDiscovery session={session} onManageCampaigns={() => onNavigate('Company & Campaigns')} />;
@@ -96,6 +98,14 @@ export function LiveWorkspaceView({ view, session, workspaceName, onNavigate }: 
     <div className="page-heading"><h1>{workspaceName}</h1><p>Your workspace is ready.</p></div>
     <section className="panel"><div className="panel-heading"><h2>Workspace access</h2></div>
       <p>Signed in as {session.actorRole}.</p>
+    </section>
+    <section className="panel" aria-label="Worker status">
+      <div className="panel-heading"><h2>Worker status</h2>
+        <button type="button" className="button button-quiet" aria-expanded={showWorkers} onClick={() => setShowWorkers(!showWorkers)}>
+          {showWorkers ? 'Hide schedules' : 'Show schedules'}
+        </button>
+      </div>
+      {showWorkers && <LiveWorkerStatus session={session} />}
     </section>
   </>;
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { WorkspaceSession } from './AuthWorkspaceGate.js';
 
-type Resource = 'foundation' | 'company-intelligence' | 'discovery' | 'research' | 'crm' | 'outreach';
+type Resource = 'foundation' | 'company-intelligence' | 'discovery' | 'research' | 'crm' | 'outreach' | 'worker-schedules';
 
 async function requestWorkspace<T>(session: Pick<WorkspaceSession, 'accessToken' | 'workspaceId'>, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api/v1/${path}`, {

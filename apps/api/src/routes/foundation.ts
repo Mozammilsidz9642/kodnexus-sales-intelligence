@@ -6,6 +6,8 @@ import {
   teamMemberInviteSchema,
   teamMemberRoleUpdateSchema,
   workspaceSettingsSchema,
+  workerKindSchema,
+  workerScheduleSchema,
   type MemberStatus,
   type Role,
 } from '@kodnexus/shared';
@@ -38,6 +40,26 @@ export type FoundationOptions = {
 export function createFoundationRoutes({ resolveActor, resolveMemberRoleState }: FoundationOptions) {
   const routes = new Hono<RoleContextEnv>();
   const withRole = roleContext(resolveActor);
+
+  routes.get('/worker-schedules', withRole, requireLiveWorkspace, async (c) => {
+    const { data, error } = await c.var.liveClient!.from('worker_schedules')
+      .select('worker_kind,interval_seconds,enabled,next_run_at,last_started_at,last_finished_at,last_outcome,last_failure_at,last_failure_code,consecutive_failures,lease_until')
+      .eq('workspace_id', c.var.roleContext.workspaceId!).order('worker_kind');
+    if (error || !data) return databaseFailure(c, error);
+    return c.json({ data: { schedules: data, automaticDelivery: false } });
+  });
+  routes.patch('/worker-schedules/:worker', withRole, requireLiveWorkspace, async (c) => {
+    if (!canManageTeam(c.var.roleContext.role)) return databaseFailure(c, { code: '42501' });
+    const kind = workerKindSchema.safeParse(c.req.param('worker'));
+    const input = workerScheduleSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!kind.success || !input.success) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid worker schedule' } }, 400);
+    const { data, error } = await c.var.liveClient!.rpc('configure_worker_schedule', {
+      scope_id: c.var.roleContext.workspaceId!, task: kind.data, seconds: input.data.intervalSeconds, active: input.data.enabled,
+    });
+    if (error) return databaseFailure(c, error);
+    if (!data) return c.json({ error: { code: 'NOT_FOUND', message: 'Worker schedule not found' } }, 404);
+    return c.json({ data: { updated: true } });
+  });
 
   routes.get('/foundation', withRole, requireLiveWorkspace, async (c) => {
     const client = c.var.liveClient!;

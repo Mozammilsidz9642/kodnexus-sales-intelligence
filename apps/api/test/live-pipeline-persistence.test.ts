@@ -139,6 +139,22 @@ describe('live pipeline persistence', () => {
     expect(createAdminSupabaseClient).not.toHaveBeenCalled();
   });
 
+  it('scopes scheduler status to the workspace and restricts schedule edits to managers', async () => {
+    const reads = query([{ worker_kind: 'delivery', enabled: true, interval_seconds: 600 }]);
+    from.mockReturnValueOnce(reads);
+    const status = await request('worker-schedules');
+    expect(status.status).toBe(200);
+    expect(await status.json()).toMatchObject({ data: { automaticDelivery: false } });
+    expect(reads.eq).toHaveBeenCalledWith('workspace_id', workspaceId);
+    from.mockReturnValueOnce(query({ role: 'Admin' }));
+    rpc.mockResolvedValueOnce({ data: true, error: null });
+    expect((await request('worker-schedules/research', 'PATCH', { intervalSeconds: 600, enabled: false })).status).toBe(200);
+    expect(rpc).toHaveBeenCalledWith('configure_worker_schedule', { scope_id: workspaceId, task: 'research', seconds: 600, active: false });
+    from.mockReturnValueOnce(query({ role: 'Viewer' }));
+    expect((await request('worker-schedules/research', 'PATCH', { intervalSeconds: 600, enabled: true })).status).toBe(403);
+    expect(rpc).toHaveBeenCalledOnce();
+  });
+
   it('writes drafts and deals with caller scope and leaves trusted audit writes to database triggers', async () => {
     const drafts = query({ id: recordId });
     from.mockReturnValueOnce(drafts);

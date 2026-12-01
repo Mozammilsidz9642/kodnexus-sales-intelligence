@@ -17,6 +17,13 @@ export const liveSourceSchema = z.strictObject({
 
 export const liveJobStartSchema = z.strictObject({ campaignId: z.uuid() });
 export const liveJobPauseSchema = z.strictObject({ isPausedManually: z.boolean() });
+export const WORKER_KINDS = ['discovery', 'research', 'draft', 'delivery'] as const;
+export const workerKindSchema = z.enum(WORKER_KINDS);
+export type WorkerKind = z.infer<typeof workerKindSchema>;
+export const workerScheduleSchema = z.strictObject({
+  intervalSeconds: z.number().int().min(300).max(86400),
+  enabled: z.boolean(),
+});
 export const liveQuotaSchema = aiProviderQuotaSchema.pick({ provider: true, windowType: true, requestsLimit: true, tokensLimit: true });
 export const liveContactSchema = z.strictObject({
   leadId: z.uuid(), fullName: z.string().trim().min(1).nullish(),

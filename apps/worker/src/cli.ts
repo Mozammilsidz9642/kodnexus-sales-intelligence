@@ -3,31 +3,50 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { workspaceAccessSchema } from '@kodnexus/shared';
 import { runScheduledBatch } from './batch-scheduler.js';
-import { createDiscoveryRpc, runLiveDiscovery } from './live-discovery.js';
+import { createDiscoveryRpc, runLiveDiscovery, type Rpc } from './live-discovery.js';
 import { runLiveResearch } from './live-research.js';
 import { runLiveOutreach } from './live-outreach.js';
 import { createEmailSender } from './email-sender.js';
 import { runLiveDelivery } from './live-delivery.js';
 import type { ProviderConfig } from './ai-research-provider.js';
+import { executeWorkerRun, runScheduler, WorkerConfigurationError } from './live-scheduler.js';
+
+function configuredAi(provider?: string): ProviderConfig[] {
+  const available: ProviderConfig[] = [
+    { provider: 'gemini', key: process.env.GEMINI_API_KEY?.trim() ?? '', model: process.env.GEMINI_RESEARCH_MODEL?.trim() || 'gemini-3.5-flash-lite' },
+    { provider: 'groq', key: process.env.GROQ_API_KEY?.trim() ?? '', model: process.env.GROQ_RESEARCH_MODEL?.trim() || 'llama-3.3-70b-versatile' },
+  ];
+  const configured = available.filter((candidate) => candidate.key && (!provider || provider === 'auto' || candidate.provider === provider));
+  if (!configured.length) throw new WorkerConfigurationError('Configure at least one selected AI provider');
+  return configured;
+}
 
 async function main(): Promise<void> {
-  const task = process.argv[2] === 'research' || process.argv[2] === 'draft' || process.argv[2] === 'send' ? process.argv[2] : null;
+  const task = process.argv[2] === 'research' || process.argv[2] === 'draft' || process.argv[2] === 'send' ||
+    process.argv[2] === 'scheduler' ? process.argv[2] : null;
   const { values } = parseArgs({
     args: process.argv.slice(task ? 3 : 2),
     options: {
       'dry-run': { type: 'boolean' },
       live: { type: 'boolean' },
       workspace: { type: 'string' },
-      ...(task ? { limit: { type: 'string' }, provider: { type: 'string' } } as const : {}),
+      once: { type: 'boolean' },
+      limit: { type: 'string' },
+      provider: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
 
   if (values.help) {
-    console.log(task
+    console.log(task === 'scheduler'
+      ? 'Usage: npm run run:scheduler -- [--dry-run | --live --workspace <uuid> [--once]]'
+      : task
       ? `Usage: npm run run:${task} -- [--dry-run | --live --workspace <uuid> --limit 1..10 --provider ${task === 'send' ? 'resend|smtp' : 'auto|gemini|groq'}]`
       : 'Usage: npm run run:batch -- [--dry-run | --live --workspace <uuid>]');
     return;
+  }
+  if ((values.once && task !== 'scheduler') || ((values.limit || values.provider) && (!task || task === 'scheduler'))) {
+    throw new Error('Unsupported options for this worker command. Use --help');
   }
 
   const limit = task && typeof values.limit === 'string' ? Number(values.limit) : task === 'draft' || task === 'send' ? 3 : 5;
@@ -43,35 +62,61 @@ async function main(): Promise<void> {
     if (existsSync(envFile)) process.loadEnvFile(envFile);
     const url = process.env.SUPABASE_URL?.trim();
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || process.env.SUPABASE_SECRET_KEY?.trim();
+    if (!url || !serviceKey) throw new Error('Live workers require Supabase server credentials');
+    const rpc = createDiscoveryRpc(url, serviceKey);
+    const discovery = async (client: Rpc, automatic: boolean) => {
+      const key = process.env.COMPANIES_HOUSE_API_KEY?.trim();
+      if (!key) throw new WorkerConfigurationError('Configure COMPANIES_HOUSE_API_KEY');
+      const result = await runLiveDiscovery(workspace.data, key, { rpc: client });
+      if (!automatic || result.state !== 'idle') return result;
+      const seed = await client('seed_scheduled_discovery', { scope_id: workspace.data });
+      return seed.state === 'queued' ? runLiveDiscovery(workspace.data, key, { rpc: client }) : seed;
+    };
+    if (task === 'scheduler') {
+      const stop = new AbortController();
+      const shutdown = () => stop.abort();
+      process.once('SIGINT', shutdown).once('SIGTERM', shutdown);
+      try {
+        await runScheduler(workspace.data, rpc, {
+          discovery: (client) => discovery(client, true),
+          research: (client) => runLiveResearch(workspace.data, 3, configuredAi(), { rpc: client }),
+          draft: (client) => runLiveOutreach(workspace.data, 3, configuredAi(), { rpc: client }),
+        }, { once: values.once === true, signal: stop.signal, report: (result) => {
+          console.log(JSON.stringify(result));
+          if (values.once && ['failed', 'database_unavailable', 'unavailable', 'interrupted'].includes(String(result.state))) process.exitCode = 1;
+        } });
+      } finally {
+        process.off('SIGINT', shutdown).off('SIGTERM', shutdown);
+      }
+      return;
+    }
     if (task === 'send') {
-      if (!url || !serviceKey) throw new Error('Live delivery requires Supabase server credentials');
-      const summary = await runLiveDelivery(workspace.data, limit, createEmailSender(process.env, provider), createDiscoveryRpc(url, serviceKey));
-      console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...summary }, null, 2));
-      if (summary.failed || summary.needsReview) process.exitCode = 1;
+      const sender = createEmailSender(process.env, provider);
+      const result = await executeWorkerRun(workspace.data, 'delivery', 'manual', rpc,
+        (client) => runLiveDelivery(workspace.data, limit, sender, client));
+      console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...result.details, state: result.state }, null, 2));
+      if (['failed', 'unavailable', 'interrupted'].includes(result.state)) process.exitCode = 1;
       return;
     }
     if (task) {
-      const available: ProviderConfig[] = [
-        { provider: 'gemini', key: process.env.GEMINI_API_KEY?.trim() ?? '', model: process.env.GEMINI_RESEARCH_MODEL?.trim() || 'gemini-3.5-flash-lite' },
-        { provider: 'groq', key: process.env.GROQ_API_KEY?.trim() ?? '', model: process.env.GROQ_RESEARCH_MODEL?.trim() || 'llama-3.3-70b-versatile' },
-      ];
-      const providers = available.filter((candidate) => candidate.key && (!provider || provider === 'auto' || candidate.provider === provider));
-      if (!url || !serviceKey || !providers.length) throw new Error(`Live ${task} credentials are incomplete`);
       const run = task === 'research' ? runLiveResearch : runLiveOutreach;
-      const result = await run(workspace.data, limit, providers, { rpc: createDiscoveryRpc(url, serviceKey) });
-      console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...result }, null, 2));
-      if (result.failed) process.exitCode = 1;
+      const result = await executeWorkerRun(workspace.data, task, 'manual', rpc,
+        (client) => run(workspace.data, limit, configuredAi(provider), { rpc: client }));
+      console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...result.details, state: result.state }, null, 2));
+      if (['failed', 'unavailable', 'interrupted'].includes(result.state)) process.exitCode = 1;
       return;
     }
-    const apiKey = process.env.COMPANIES_HOUSE_API_KEY?.trim();
-    if (!url || !serviceKey || !apiKey) throw new Error('Live discovery credentials are incomplete');
-    const result = await runLiveDiscovery(workspace.data, apiKey, { rpc: createDiscoveryRpc(url, serviceKey) });
-    console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...result }, null, 2));
-    if (result.state === 'failed') process.exitCode = 1;
+    const result = await executeWorkerRun(workspace.data, 'discovery', 'manual', rpc, (client) => discovery(client, false));
+    console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...result.details, state: result.details?.state ?? result.state }, null, 2));
+    if (['failed', 'unavailable', 'interrupted'].includes(result.state)) process.exitCode = 1;
     return;
   }
 
   if (values.workspace) throw new Error('--workspace requires --live');
+  if (task === 'scheduler') {
+    console.log(JSON.stringify({ mode: 'dry-run', scheduler: true, liveDispatch: false, claimed: 0 }));
+    return;
+  }
   if (task) {
     console.log(JSON.stringify({ mode: 'dry-run', [task]: true, limit, provider: provider ?? 'auto', claimed: 0,
       ...(task === 'send' ? { sent: 0 } : { completed: 0 }) }, null, 2));

@@ -53,4 +53,26 @@ test('a competing PostgreSQL session skips the locked claim and cannot reclaim i
   assert.deepEqual(await claim(competitor), { state: 'idle' });
   await owner.query('commit');
   assert.deepEqual(await claim(competitor), { state: 'idle' });
+
+  await t.test('scheduler ownership fences a second session and recovers after restart', async () => {
+    for (const file of ['0011_ai_research_worker.sql', '0012_outreach_drafting_guardrails.sql',
+      '0013_email_delivery_and_suppression.sql', '0014_worker_scheduler.sql']) {
+      await owner.query(await readFile(new URL(file, migrations), 'utf8'));
+    }
+    const claimRun = async (client, mode) => (await client.query(
+      "select public.claim_worker_run($1, 'research', $2) as result", [workspaceId, mode])).rows[0].result;
+    await owner.query('begin; set local role service_role');
+    const first = await claimRun(owner, 'scheduled');
+    assert.equal(first.state, 'claimed');
+    assert.equal((await claimRun(competitor, 'manual')).state, 'busy');
+    await owner.query('commit');
+    assert.equal((await claimRun(competitor, 'manual')).state, 'busy');
+    await owner.query("update public.worker_schedules set lease_until = now() - interval '1 second' where workspace_id = $1 and worker_kind = 'research'", [workspaceId]);
+    assert.equal((await claimRun(competitor, 'scheduled')).state, 'waiting');
+    await owner.query("update public.worker_schedules set next_run_at = now() - interval '1 second' where workspace_id = $1 and worker_kind = 'research'", [workspaceId]);
+    const resumed = await claimRun(competitor, 'scheduled');
+    assert.equal(resumed.state, 'claimed');
+    assert.notEqual(resumed.token, first.token);
+    await assert.rejects(competitor.query("select public.renew_worker_run($1, 'research', $2)", [workspaceId, first.token]), { code: '40001' });
+  });
 });

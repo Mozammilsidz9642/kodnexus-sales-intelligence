@@ -44,7 +44,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0013', async (t) => {
+test('Supabase database migrations 0001–0014', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -56,6 +56,7 @@ test('Supabase database migrations 0001–0013', async (t) => {
   // Seed legacy queue rows before applying the stricter outreach write guards.
   await applySql(db, '../migrations/0012_outreach_drafting_guardrails.sql');
   await applySql(db, '../migrations/0013_email_delivery_and_suppression.sql');
+  await applySql(db, '../migrations/0014_worker_scheduler.sql');
   const { rows: [workspaceA, workspaceB] } = await db.query('select * from fixture_ids order by label');
 
   await t.test('both authenticated founders see only their own rows in all 23 tables', async () => {
@@ -701,5 +702,79 @@ test('Supabase database migrations 0001–0013', async (t) => {
     assert.deepEqual(state, { delivery_status: 'unknown', attempt_count: 1 });
     assert.ok((await db.query("select id from public.audit_logs where workspace_id=$1 and action='delivery_worker.sent'", [scope])).rows.length);
     assert.ok((await db.query("select id from public.lead_activity_events where lead_id=$1 and event_type='delivery_worker.unsubscribe'", [primary.lead])).rows.length);
+
+    const rate = await makeDraft('quota@delivery-fixture.example.test', 'Definitive Resend rejection');
+    await queue(rate);
+    const claimResend = () => rpc('claim_email_delivery', [scope, 'resend', sender]);
+    const paced = await claimResend();
+    const prior = await begin(paced);
+    assert.equal(prior.state, 'dispatching');
+    assert.equal((await rpc('defer_resend_delivery', [...lease(paced), 60])).state, 'deferred');
+    assert.equal(await status(rate), 'queued');
+    assert.equal((await claimResend()).reason, 'resend_quota');
+    await db.query("update kodnexus_private.resend_pacing set next_request_at = now() - interval '1 second'");
+    const resumed = await claimResend();
+    assert.equal(resumed.deliveryId, paced.deliveryId);
+    assert.notEqual(resumed.token, paced.token);
+    assert.equal((await begin(resumed)).key, prior.key);
+    assert.equal((await finish(resumed, 'resend-verified-fixture')).state, 'sent');
+  });
+  await t.test('scheduler persists due times, fences restarts, and only reconciles scheduled delivery', async () => {
+    const scope = workspaceA.workspace_id;
+    const call = (name, args) => db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      return (await tx.query(`select public.${name}(${args.map((_, i) => '$' + (i + 1)).join(',')}) as result`, args)).rows[0].result;
+    });
+    const claim = (task, mode = 'scheduled') => call('claim_worker_run', [scope, task, mode]);
+    const sql = (uid, statement, args) => asAuthenticated(db, uid, (tx) => tx.query(statement, args));
+    const configure = "select public.configure_worker_schedule($1, 'research', $2, $3)";
+    await assert.rejects(sql(workspaceB.user_id, configure, [scope, 300, true]), { code: '42501' });
+    await assert.rejects(sql(workspaceA.user_id, configure, [scope, 1, true]), { code: '23514' });
+    await assert.rejects(sql(workspaceA.user_id, 'select lease_token from public.worker_schedules', []), { code: '42501' });
+    assert.equal((await sql(workspaceB.user_id, 'select worker_kind from public.worker_schedules where workspace_id = $1', [scope])).rows.length, 0);
+    const contenders = await Promise.all([claim('research'), claim('research', 'manual')]);
+    assert.deepEqual(contenders.map(({ state }) => state).sort(), ['busy', 'claimed']);
+    const first = contenders.find(({ state }) => state === 'claimed');
+    await db.query("update public.worker_schedules set lease_until = now() - interval '1 second' where workspace_id = $1 and worker_kind = 'research'", [scope]);
+    const waiting = await claim('research');
+    assert.equal(waiting.state, 'waiting');
+    const get = async () => (await db.query("select * from public.worker_schedules where workspace_id = $1 and worker_kind = 'research'", [scope])).rows[0];
+    assert.equal((await get()).last_failure_code, 'lease_expired');
+    await db.query("update public.worker_schedules set next_run_at = now() - interval '1 second' where workspace_id = $1 and worker_kind = 'research'", [scope]);
+    const second = await claim('research');
+    assert.notEqual(second.token, first.token);
+    await assert.rejects(call('finish_worker_run', [scope, 'research', first.token, 'completed']), { code: '40001' });
+    await call('finish_worker_run', [scope, 'research', second.token, 'failed', 'worker_failed']);
+    const failed = await get();
+    assert.equal(failed.consecutive_failures, 2);
+    assert.equal((new Date(failed.next_run_at) - new Date(failed.last_finished_at)) / 1000, 1200);
+    await sql(workspaceA.user_id, configure, [scope, 600, false]);
+    assert.equal((await claim('research')).state, 'disabled');
+    const manual = await claim('research', 'manual');
+    assert.equal(manual.state, 'claimed');
+    const before = (await get()).next_run_at;
+    await call('finish_worker_run', [scope, 'research', manual.token, 'idle']);
+    assert.deepEqual((await get()).next_run_at, before);
+
+    await db.query('update public.workspaces set emergency_kill_switch = true where id = $1', [scope]);
+    assert.equal((await claim('discovery')).state, 'paused');
+    const delivery = await claim('delivery');
+    assert.equal(delivery.action, 'reconcile');
+    const recovery = await call('reconcile_scheduled_delivery', [scope]);
+    assert.deepEqual(recovery, { state: 'reconciled', recovered: 0, liveDispatch: false });
+    await call('finish_worker_run', [scope, 'delivery', delivery.token, 'reconciled']);
+    await db.query('update public.workspaces set emergency_kill_switch = false where id = $1', [scope]);
+
+    const { rows: [campaign] } = await db.query("select * from public.campaigns where workspace_id = $1 limit 1", [scope]);
+    await db.query("update public.discovery_jobs set status = 'completed' where workspace_id = $1", [scope]);
+    // The earlier fixture can be deleted here so its same-day activity doesn't consume the schedule slot.
+    await db.query('delete from public.discovery_jobs where workspace_id = $1 and campaign_id = $2', [scope, campaign.id]);
+    await db.query("update public.icp_profiles set filters_json = filters_json || '{\"countries\":[\"United Kingdom\",\"India\"]}' where id = $1", [campaign.icp_id]);
+    await db.query("update public.data_sources set quota_limit = null where workspace_id = $1 and provider_key = 'companies_house'", [scope]);
+    assert.equal((await call('seed_scheduled_discovery', [scope])).state, 'queued');
+    assert.equal((await call('seed_scheduled_discovery', [scope])).state, 'idle');
+    const { rows: [job] } = await db.query("select trigger_type, config_snapshot_json from public.discovery_jobs where workspace_id = $1 and campaign_id = $2", [scope, campaign.id]);
+    assert.equal(job.trigger_type, 'scheduled');
+    assert.deepEqual(job.config_snapshot_json.countries, ['United Kingdom']);
   });
 });

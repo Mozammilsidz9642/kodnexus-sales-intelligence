@@ -8,7 +8,8 @@
     "run:batch": "tsx src/cli.ts",
     "run:research": "tsx src/cli.ts research",
     "run:draft": "tsx src/cli.ts draft",
-    "run:send": "tsx src/cli.ts send"
+    "run:send": "tsx src/cli.ts send",
+    "run:scheduler": "tsx src/cli.ts scheduler"
   },
   "dependencies": {
     "@kodnexus/shared": "*",

@@ -80,4 +80,20 @@ The worker appends an opt-out footer and a mailto unsubscribe header. Inbound co
 
 Enable native Resend delivery, permanent bounce, and complaint events at `POST /api/v1/outreach/webhooks/resend`. Set the API-only `RESEND_WEBHOOK_SECRET` to the signing secret. The endpoint also accepts a Resend-formatted `whsec_` value in `OUTREACH_WEBHOOK_SECRET` when the dedicated variable is unset. For inbox or SMTP relays, send normalized events to `POST /api/v1/outreach/webhooks/relay`, with a separate API-only `OUTREACH_WEBHOOK_SECRET` of at least 32 characters. Correlate inbound mail to a tracked provider message ID and sign the exact raw JSON body. Send Unix seconds in `x-outreach-timestamp` and `sha256=<hex HMAC-SHA256>` of `timestamp.rawBody` using that secret in `x-outreach-signature`. Payload fields are `eventId`, `provider`, `providerMessageId`, `recipient`, `kind` and optional `excerpt`. Accepted kinds include `reply`, `interested`, `hard_bounce`, `complaint`, `unsubscribe` and `delivered`. The relay must provide the original outbound recipient and a stable event ID. Native inbound mailbox replies require that relay or manual recording. [Resend signature verification](https://resend.com/docs/webhooks/verify-webhooks-requests)
 
-A delivery reserves daily capacity before the provider call. Once the attempt has started, the worker never automatically resends it. Check the provider for rows marked **unknown** or **accepted review** before taking any further action. Resend requests also carry the draft's stable idempotency key. Scheduled delivery remains disabled. [Resend idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys)
+A delivery reserves daily capacity before the provider call. Check the provider for rows marked **unknown** or **accepted review** before taking any further action. Those attempts are excluded from automatic retries. Resend requests carry the draft's stable idempotency key. Automatic live sending remains disabled. [Resend idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys)
+
+## Run the worker scheduler
+
+Apply [migration 0014](supabase/migrations/0014_worker_scheduler.sql) after `0013`. On the live **Overview → Worker status** panel, expand **Show schedules** to view last start, last finish, next due time, and the last failure. Founders and Admins can set an interval of 5–1,440 minutes and enable or disable each schedule. Defaults are five minutes for discovery and research and ten minutes for drafting and delivery recovery.
+
+```powershell
+npm --workspace=@kodnexus/worker run run:scheduler -- --dry-run
+npm --workspace=@kodnexus/worker run run:scheduler -- --live --workspace WORKSPACE_UUID --once
+npm --workspace=@kodnexus/worker run run:scheduler -- --live --workspace WORKSPACE_UUID
+```
+
+Omitting `--live` uses dry run. In live mode, `--once` runs one due-work pass for an external timer, while the daemon checks due times every 30 seconds. Both use the existing Supabase and provider credentials; no extra service is required. Existing `run:batch`, `run:research`, `run:draft`, and `run:send` commands remain available and share the scheduler's workspace/worker lease. Apply `0014` before using these updated live commands. No hosted schedule is enabled by this change.
+
+Discovery drains queued work and can seed a UK Companies House job for an eligible active campaign at most once per UTC day. Research picks up eligible leads and existing research requests. Drafting processes human-queued requests that already pass Stage A and recipient checks. Scheduled delivery only reconciles abandoned attempts. Actual sending remains a separate, explicit manual command. Worker and job state survives process restarts, and consecutive scheduler failures back off exponentially. Provider job cooldowns and quota resets stay in the existing database-backed queues.
+
+Resend starts are paced across workspaces sharing this project. A definitive HTTP 429 waits for the provider's retry window and can requeue the same idempotent draft within a bounded retry budget. Timeouts or ambiguous SMTP/HTTP outcomes remain for manual reconciliation. Confirm provider account caps and keep local limits within the approved allowance before hosting this scheduler. [Resend rate-limit headers](https://resend.com/changelog/api-rate-limit)

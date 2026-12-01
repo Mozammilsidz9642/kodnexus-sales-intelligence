@@ -13,6 +13,21 @@ export type EmailSender = {
 export class DeliveryFailure extends Error {
   constructor(readonly code: string, readonly uncertain = false) { super(code); }
 }
+export class ResendRateLimit extends DeliveryFailure {
+  constructor(readonly retrySeconds: number) { super('resend_quota'); }
+}
+
+async function resendRetrySeconds(response: Response): Promise<number> {
+  const now = new Date();
+  const header = response.headers.get('Retry-After') ?? response.headers.get('ratelimit-reset');
+  const seconds = header && /^\d+$/.test(header) ? Number(header)
+    : header ? Math.ceil((Date.parse(header) - now.getTime()) / 1000) : 300;
+  const error = z.object({ name: z.string() }).safeParse(await response.json().catch(() => null));
+  const kind = error.success ? error.data.name : undefined;
+  const untilMidnight = Math.ceil((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime()) / 1000);
+  const quotaDelay = kind === 'daily_quota_exceeded' ? untilMidnight : kind === 'monthly_quota_exceeded' ? 86400 : 1;
+  return Math.min(2_678_400, Math.max(quotaDelay, Number.isFinite(seconds) ? seconds : 300));
+}
 
 type SmtpConnection = {
   verify: () => Promise<unknown>;
@@ -57,6 +72,7 @@ export function createEmailSender(env: NodeJS.ProcessEnv, selected?: string, dep
             body: JSON.stringify({ ...fields, to: [to], reply_to }),
           });
           if (!response.ok) {
+            if (response.status === 429) throw new ResendRateLimit(await resendRetrySeconds(response));
             void response.body?.cancel().catch(() => {});
             throw new DeliveryFailure(`resend_http_${response.status}`, response.status >= 500 || [408, 409].includes(response.status));
           }

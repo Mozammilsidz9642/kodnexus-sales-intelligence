@@ -23,6 +23,18 @@ it('uses the Resend idempotency header and injects a monitored opt-out footer', 
   });
 });
 
+it('uses the reset window for definitive Resend daily quota rejection', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-12-01T23:00:00Z'));
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ name: 'daily_quota_exceeded' }, {
+      status: 429, headers: { 'Retry-After': '2' },
+    }));
+    const sender = createEmailSender({ ...env, RESEND_API_KEY: 're_fixture' }, 'resend', { fetcher });
+    await expect(sender.send(message)).rejects.toMatchObject({ code: 'resend_quota', retrySeconds: 3600 });
+  } finally { vi.useRealTimers(); }
+});
+
 it('requires TLS and formats a single SMTP recipient with a stable Message-ID and unsubscribe header', async () => {
   const verify = vi.fn().mockResolvedValue(true);
   const sendMail = vi.fn().mockResolvedValue({ accepted: [message.to] });
