@@ -137,6 +137,10 @@ describe('workspace authentication gate', () => {
     expect(container.textContent).toContain('Live Supabase');
     const pipelineLead = { id: '00000000-0000-4000-8000-000000000010', company_name: 'Pipeline fixture', pipeline_stage: 'Qualified' };
     fetchWorkspaces.mockImplementation((url: string) => {
+      if (url === '/api/v1/foundation/invites') return Promise.resolve(Response.json({ data: {
+        status: 'invited', emailDelivery: 'failed',
+        emailDeliveryError: { code: 'email_address_not_authorized', message: 'Configure custom SMTP in Supabase Auth.' },
+      } }, { status: 201 }));
       const dataByPath: Record<string, object> = {
         '/api/v1/foundation': { members: [], audit: [], settings: {
           excludeIndiaDefault: true, dailySendCap: 0, emergencyKillSwitch: false,
@@ -187,6 +191,8 @@ describe('workspace authentication gate', () => {
     expect(fetchWorkspaces).toHaveBeenCalledWith('/api/v1/foundation/invites', expect.objectContaining({ method: 'POST',
       body: JSON.stringify({ fullName: 'Fixture Member', email: 'member@example.test', role: 'Viewer' }),
     }));
+    expect(container.querySelector('[role="alert"]')?.textContent)
+      .toBe('This invitation is pending. Configure custom SMTP in Supabase Auth.');
     const companyTab = container.querySelector<HTMLButtonElement>('#workspace-navigation button[aria-label="Company & Campaigns"]');
     await act(async () => companyTab!.click());
     await submit({ websiteUrl: 'https://company.example.test', summary: 'Fixture summary' });

@@ -76,16 +76,39 @@ describe('live workspace persistence', () => {
   });
 
   it('keeps a failed email invitation pending and lets a manager resend after checking the scope', async () => {
-    signInWithOtp.mockResolvedValueOnce({ error: new Error('fixture mail provider failure') });
+    signInWithOtp.mockResolvedValueOnce({ error: {
+      code: 'email_address_not_authorized', status: 403, message: 'PRIVATE_PROVIDER_MESSAGE',
+    } });
     from.mockReturnValueOnce(query(null));
     const invited = await request('foundation/invites', 'POST', { email: 'new@example.test', role: 'Viewer' });
-    expect(await invited.json()).toMatchObject({ data: { status: 'invited', emailDelivery: 'failed' } });
+    const result = await invited.json();
+    expect(result).toMatchObject({ data: { status: 'invited', emailDelivery: 'failed', emailDeliveryError: {
+      code: 'email_address_not_authorized', message: expect.stringContaining('Configure custom SMTP in Supabase Auth'),
+    } } });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_PROVIDER_MESSAGE');
     const pending = query({ email: 'new@example.test', role: 'Viewer' });
     from.mockReturnValueOnce(membership).mockReturnValueOnce(pending);
     const resent = await request(`foundation/invites/${recordId}/resend`, 'POST');
     expect(await resent.json()).toMatchObject({ data: { emailDelivery: 'requested' } });
     expect(pending.eq.mock.calls).toEqual([['workspace_id', workspaceId], ['id', recordId], ['status', 'invited']]);
     expect(pending.is).toHaveBeenCalledWith('user_id', null);
+  });
+
+  it.each([
+    [{ code: 'over_email_send_rate_limit', status: 429 }, 'over_email_send_rate_limit', 'Rate Limits'],
+    [{ code: 'signup_disabled', status: 422 }, 'signup_disabled', 'disabled new signups'],
+    [{ code: 'unexpected_failure', status: 500 }, 'auth_email_request_failed', 'Auth Logs'],
+  ])('returns a safe resend diagnosis for %j', async (error, code, hint) => {
+    const pending = query({ email: 'new@example.test', role: 'Viewer' });
+    from.mockReturnValueOnce(pending);
+    signInWithOtp.mockResolvedValueOnce({ error: { ...error, message: 'PRIVATE_PROVIDER_MESSAGE' } });
+    const response = await request(`foundation/invites/${recordId}/resend`, 'POST');
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body).toMatchObject({ data: { status: 'invited', emailDelivery: 'failed', emailDeliveryError: {
+      code, message: expect.stringContaining(hint),
+    } } });
+    expect(JSON.stringify(body)).not.toContain('PRIVATE_PROVIDER_MESSAGE');
   });
 
   it('persists workspace settings on the live settings endpoint', async () => {

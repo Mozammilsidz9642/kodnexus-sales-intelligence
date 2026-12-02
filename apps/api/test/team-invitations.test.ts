@@ -50,3 +50,12 @@ it('withholds the session from an uninvited or revoked account even after a vali
   expect(response.status).toBe(403);
   expect(await response.json()).toEqual({ error: expect.objectContaining({ code: 'NO_WORKSPACE_ACCESS' }) });
 });
+
+it('distinguishes a missing activation RPC from failure to send or verify the code', async () => {
+  rpc.mockResolvedValue({ data: null, error: { code: 'PGRST202', message: 'PRIVATE_DATABASE_MESSAGE' } });
+  const response = await verify();
+  expect(response.status).toBe(503);
+  const body = await response.json();
+  expect(body).toEqual({ error: { code: 'INVITATION_ACTIVATION_UNAVAILABLE', message: expect.stringContaining('migration 0015') } });
+  expect(JSON.stringify(body)).not.toContain('PRIVATE_DATABASE_MESSAGE');
+});

@@ -60,13 +60,18 @@ function LiveCompany({ session }: { session: WorkspaceSession }) {
 
 function LiveFoundation({ session }: { session: WorkspaceSession }) {
   const [section, setSection] = useState<'Team' | 'Audit Log' | 'Workspace Settings'>('Team');
-  const [inviteNotice, setInviteNotice] = useState('');
+  const [inviteNotice, setInviteNotice] = useState<{ message: string; failed: boolean }>();
   const { data, error, busy, save, reload } = useLiveData<FoundationData>(session, 'foundation');
   const role = session.actorRole;
   function reportInvite(result: unknown) {
-    const sent = result && typeof result === 'object' && 'emailDelivery' in result && result.emailDelivery === 'requested';
-    setInviteNotice(sent ? 'Invitation email requested. Access starts after the teammate verifies their code.'
-      : 'This invitation is pending. The email could not be requested. Use Resend code to try again.');
+    if (result && typeof result === 'object' && 'emailDelivery' in result && result.emailDelivery === 'requested') {
+      setInviteNotice({ failed: false, message: 'Invitation email requested. Access starts after the teammate verifies their code.' });
+      return;
+    }
+    const reason = result && typeof result === 'object' && 'emailDeliveryError' in result ? result.emailDeliveryError : null;
+    const message = reason && typeof reason === 'object' && 'message' in reason && typeof reason.message === 'string'
+      ? reason.message : 'The email could not be requested. Check Supabase Auth Logs before using Resend code.';
+    setInviteNotice({ failed: true, message: `This invitation is pending. ${message}` });
   }
 
   return <>
@@ -81,12 +86,12 @@ function LiveFoundation({ session }: { session: WorkspaceSession }) {
     {!data ? <LoadStatus error={error} reload={reload} /> : <>
       {section === 'Team' && <TeamView live role={role} members={data.members} onInvite={(fullName, email, inviteRole) => {
         if (busy || !canAssignRole(role, inviteRole)) return;
-        setInviteNotice('');
+        setInviteNotice(undefined);
         void save('POST', 'invites', { fullName: fullName.trim() || undefined, email: email.trim(), role: inviteRole }, reportInvite);
       }} onResendInvite={(email) => {
         const member = data.members.find((item) => item.email === email && item.status === 'invited' && item.userId === null);
         if (busy || !member || !canAssignRole(role, member.role)) return;
-        setInviteNotice('');
+        setInviteNotice(undefined);
         void save('POST', `invites/${member.id}/resend`, undefined, reportInvite);
       }} onChange={(email, next) => {
         const member = data.members.find((item) => item.email === email);
@@ -95,7 +100,9 @@ function LiveFoundation({ session }: { session: WorkspaceSession }) {
         if (action && !window.confirm(`${action} ${member.fullName}? They will lose workspace access.`)) return;
         void save(next ? 'PATCH' : 'DELETE', `members/${member.id}`, next ?? undefined);
       }} />}
-      {section === 'Team' && inviteNotice && <p className="access-notice" role="status">{inviteNotice}</p>}
+      {section === 'Team' && inviteNotice && (
+        <p className="access-notice" role={inviteNotice.failed ? 'alert' : 'status'}>{inviteNotice.message}</p>
+      )}
       {section === 'Audit Log' && <AuditLog role={role} entries={data.audit} />}
       {section === 'Workspace Settings' && <AdminPanel role={role} settings={data.settings} onSave={(settings) => {
         if (canManageTeam(role)) void save('POST', 'settings', settings);

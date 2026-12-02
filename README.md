@@ -32,6 +32,8 @@ Supabase’s default mailer is restricted to project team addresses. Configure a
 
 In **Team & Audit**, invite a test teammate and check that the member stays **Invited** until they enter the code. Use **Resend code** if the provider rejects or expires the first code. Then deactivate or remove the teammate and confirm that their existing session loses access to this workspace and that the action appears in the Audit Log. Access to other workspaces follows their own memberships.
 
+If the invitation stays **Invited** and Team & Audit reports an email error, follow the reason shown before resending. The app asks Supabase Auth to send the code. Changing the outreach worker's `RESEND_API_KEY` or SMTP environment variables has no effect on Auth email. If Supabase reports a generic failure, check the project's Auth Logs for the `/otp` request around the invite time. After email arrives, the teammate can open the link or choose **Sign in with an email code** and use the invited email address.
+
 ## Run the UK-only Companies House pilot
 
 Apply migration [0010](supabase/migrations/0010_discovery_worker_leases.sql). Configure `SUPABASE_URL`, a server-only `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_SECRET_KEY`, and a worker-only `COMPANIES_HOUSE_API_KEY`. In the signed-in workspace, enable the `companies_house` source with United Kingdom coverage, use an active Automatic or Hybrid campaign linked to an active offering and a UK ICP, then queue a job from Lead Discovery.
