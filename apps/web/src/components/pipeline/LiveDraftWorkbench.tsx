@@ -60,6 +60,7 @@ export function LiveDraftWorkbench({ data, approved, sales, manager, save, refre
     </section>}
     <PipelineCollection title="Email drafts and queue" path="drafts" records={rowsFor(data, 'drafts')}
       recordLabel={(row) => labelFor(row, 'subject')} write={sales && permitted.length > 0}
+      restriction={!manager ? 'Only Founders and Admins can grant Stage B approval.' : undefined}
       save={saveDraft} canEditRecord={(row) => approved.some(({ id }) => id === row.lead_id) &&
         ['draft', 'approved', 'queued', 'blocked', 'failed'].includes(String(row.status))}
       fields={[
@@ -88,8 +89,13 @@ export function LiveDraftWorkbench({ data, approved, sales, manager, save, refre
           </>}
           {manager && draft.status === 'draft' && <button type="button" className="button button-primary"
             disabled={!cleared || !stageA || !draft.content_hash}
-            onClick={() => { void save('POST', 'approvals', { stage: 'email_approval', leadId: draft.lead_id, draftId: draft.id,
-              snapshotHash: draft.content_hash }); }}>Approve Stage B</button>}
+            onClick={() => {
+              if (cleared && stageA && draft.content_hash &&
+                window.confirm(`Approve this exact draft for ${String(draft.recipient_email)}? Stage B allows queueing after compliance checks.`)) {
+                void save('POST', 'approvals', { stage: 'email_approval', leadId: draft.lead_id, draftId: draft.id,
+                  snapshotHash: draft.content_hash });
+              }
+            }}>Approve Stage B</button>}
           {sales && (draft.status === 'approved' || draft.status === 'queued') && <button type="button" className="button button-quiet"
             disabled={draft.status !== 'queued' && (!cleared || !stageA || !approvedB)}
             onClick={() => { void save('POST', `drafts/${draft.id}/${draft.status === 'queued' ? 'cancel' : 'queue'}`); }}>

@@ -16,18 +16,20 @@ const sections = [
 export function CompanyCampaignsView({
   company,
   role,
+  live = false,
   onChange,
   onSectionChange,
 }: {
   company: CompanyState;
   role: Role;
+  live?: boolean;
   onChange: (change: CompanyChange) => void;
   onSectionChange: () => void;
 }) {
   const [section, setSection] = useState<(typeof sections)[number]['name']>('Company profile');
-  const editable = section === 'ICPs' || section === 'Campaigns'
-    ? canPlanCampaigns(role)
-    : canManageTeam(role);
+  const plansCampaign = section === 'ICPs' || section === 'Campaigns';
+  const editable = plansCampaign ? canPlanCampaigns(role) : canManageTeam(role);
+  const editors = plansCampaign ? 'Founders, Admins, and Business Developers' : 'Founders and Admins';
 
   return (
     <>
@@ -52,7 +54,7 @@ export function CompanyCampaignsView({
       </nav>
       {!editable && (
         <p className="access-notice company-access">
-          <LockKeyhole size={16} aria-hidden="true" /> Read-only for your selected role.
+          <LockKeyhole size={16} aria-hidden="true" /> {live ? `Only ${editors} can edit this section.` : 'Read-only for your selected role.'}
         </p>
       )}
       {section === 'Company profile' && (

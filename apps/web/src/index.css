@@ -21,6 +21,8 @@
   --violet-ink: #7147bc;
   --danger-bg: #fff0f0;
   --danger-ink: #a42c42;
+  --amber-bg: #fff4d8;
+  --amber-ink: #785008;
 }
 
 :root[data-theme="dark"] {
@@ -43,6 +45,8 @@
   --violet-ink: #dac5ff;
   --danger-bg: #462938;
   --danger-ink: #ffc1cf;
+  --amber-bg: #453824;
+  --amber-ink: #f2cc83;
 }
 
 button:enabled, select:enabled { cursor: pointer; }
@@ -101,6 +105,69 @@ button:disabled, select:disabled, fieldset:disabled { cursor: not-allowed; }
 .live-pipeline-list { list-style: none; display: grid; gap: 8px; margin: 0; padding: 0; }
 .live-pipeline-list li { padding: 10px; border-radius: 8px; background: var(--subtle); overflow-wrap: anywhere; }
 .live-pipeline-error { color: var(--danger-ink); background: var(--danger-bg); margin-top: 12px; padding: 12px; border-radius: 8px; }
+.workflow-guide {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 20px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--blue-ink);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--blue-bg);
+}
+.workflow-guide svg { flex: none; margin-top: 2px; color: var(--blue-ink); }
+.workflow-guide strong, .workflow-heading h2, .role-guide h2 { font-weight: 700; }
+.workflow-guide p, .workflow-heading p { font-size: .875rem; }
+.workflow-overview, .worker-status-body, .role-guide { padding: clamp(14px, 2vw, 20px); }
+.workflow-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.workflow-heading p, .worker-interval { color: var(--muted); }
+.workflow-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 10px; margin: 14px 0 0; padding: 0; list-style: none; }
+.workflow-step, .worker-status-card { min-width: 0; border: 1px solid var(--line); background: var(--subtle); border-radius: 10px; }
+.workflow-step { display: grid; grid-template-rows: 1fr auto; }
+.workflow-step button { width: 100%; min-height: 92px; text-align: start; padding: 12px; border-radius: 9px 9px 0 0; }
+.workflow-step button:hover, .workflow-step button:focus-visible { background: var(--blue-bg); }
+.workflow-step-kicker { display: flex; align-items: center; gap: 7px; color: var(--blue-ink); font-size: .8rem; margin-bottom: 6px; }
+.workflow-step-kicker svg:last-child { margin-inline-start: auto; }
+.workflow-step > p { display: grid; padding: 9px 12px; border-top: 1px solid var(--line); }
+.workflow-step > p strong { font-size: 1.25rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.workflow-step > p span { font-size: .8rem; color: var(--muted); }
+.workspace-access > p { padding: 0 20px 16px; color: var(--muted); }
+.worker-status-body > * + * { margin-top: 12px; }
+.worker-status-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0; list-style: none; }
+.worker-status-card { display: flex; flex-direction: column; padding: 14px; }
+.worker-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.worker-card-heading h3 { font-weight: 700; }
+.worker-badge { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: .8rem; font-weight: 650; }
+.worker-badge[data-tone="success"] { color: var(--green-ink); background: var(--green-bg); }
+.worker-badge[data-tone="warning"] { color: var(--amber-ink); background: var(--amber-bg); }
+.worker-badge[data-tone="danger"] { color: var(--danger-ink); background: var(--danger-bg); }
+.worker-interval, .worker-status-card dl { margin: 8px 0; font-size: .875rem; }
+.worker-status-card dl > div { display: grid; grid-template-columns: minmax(6.5rem, 1fr) minmax(0, 2fr); gap: 8px; padding: 3px 0; }
+.worker-status-card dt { color: var(--muted); }
+.worker-status-card dd { margin: 0; overflow-wrap: anywhere; }
+.worker-failure dd { color: var(--danger-ink); }
+.worker-status-card form { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
+.worker-schedule-fields { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.worker-schedule-fields input[type="checkbox"] { align-self: center; }
+.worker-schedule-fields button { justify-self: start; }
+.role-guide { margin-top: 16px; }
+.role-guide dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 10px; margin: 12px 0 0; }
+.role-guide dl > div { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--subtle); }
+.role-guide dt { font-weight: 700; }
+.role-guide dd { margin: 6px 0 0; color: var(--muted); font-size: .875rem; }
+.role-guide dd strong { color: var(--ink); }
+.live-pipeline-panel .access-notice, .worker-status-body .access-notice { margin-inline: 0; }
+.workflow-overview, .workspace-access { margin-bottom: 16px; }
+.live-pipeline-panel { padding: clamp(14px, 2vw, 20px); }
+.live-pipeline-panel > :is(.panel-heading, .panel-message), .live-pipeline-panel .company-fields,
+.company-fields.worker-schedule-fields { padding: 0; }
+.company-fields.worker-schedule-fields { grid-template-columns: minmax(0, 1fr) auto; }
+.live-pipeline-panel .access-notice { margin-block: 0; }
+@media (max-width: 700px) {
+  .worker-status-grid { grid-template-columns: minmax(0, 1fr); }
+}
 
 .workspace-shell {
   display: grid;

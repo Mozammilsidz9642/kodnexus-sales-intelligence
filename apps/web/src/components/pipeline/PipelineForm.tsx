@@ -85,16 +85,17 @@ export function PipelineForm({ fields, row, disabled, action, onSave }: {
   </form>;
 }
 
-export function PipelineCollection({ title, records, recordLabel, fields, write, path, save, children, allowEdit = true, canEditRecord }: {
+export function PipelineCollection({ title, records, recordLabel, fields, write, path, save, children, allowEdit = true, canEditRecord, restriction }: {
   title: string; records: PipelineRow[]; recordLabel: (row: PipelineRow) => string;
   fields: Field[]; write: boolean; path: string; save: Save; children?: (row: PipelineRow) => ReactNode;
-  allowEdit?: boolean; canEditRecord?: (row: PipelineRow) => boolean;
+  allowEdit?: boolean; canEditRecord?: (row: PipelineRow) => boolean; restriction?: string;
 }) {
   const [selected, setSelected] = useState('');
   const row = records.find((record) => record.id === selected);
 
   return <section className="panel live-pipeline-panel" aria-label={title}>
     <div className="panel-heading"><h2>{title}</h2></div>
+    {restriction && <p className="access-notice">{restriction}</p>}
     {records.length > 0 ? <label className="live-pipeline-picker">Saved {title.toLowerCase()}
       <select value={row?.id ?? ''} onChange={(event) => setSelected(event.target.value)}>
         <option value="">{write ? 'Create new' : 'Select a record'}</option>

@@ -80,7 +80,7 @@ describe('workspace authentication gate', () => {
     expect(signInWithPassword).toHaveBeenCalledWith({ email: 'founder@example.test', password: 'fixture-password' });
     expect(container.querySelector('h1')?.textContent).toBe('Create your workspace');
     await submit({ name: workspace.name, slug: workspace.slug });
-    expect(fetchWorkspaces.mock.calls.map(([url, init]) => [url, init.method ?? 'GET', init.headers.get('Authorization')])).toEqual([
+    expect(fetchWorkspaces.mock.calls.slice(0, 2).map(([url, init]) => [url, init.method ?? 'GET', init.headers.get('Authorization')])).toEqual([
       ['/api/v1/workspaces', 'GET', 'Bearer fixture-session-token'],
       ['/api/v1/workspaces', 'POST', 'Bearer fixture-session-token'],
     ]);
@@ -107,12 +107,20 @@ describe('workspace authentication gate', () => {
       'Lead Discovery': 'companyName', Research: 'businessSummary', CRM: 'pipelineStage',
       'Outreach & Sales': 'clientName',
     };
+    const overviewRequests = fetchWorkspaces.mock.calls.slice(2).map(([url, init]) => [url, init.headers['x-workspace-id'], init.headers.Authorization]);
+    expect(overviewRequests).toEqual([
+      ['/api/v1/discovery', workspaceId, 'Bearer fixture-session-token'],
+      ['/api/v1/research', workspaceId, 'Bearer fixture-session-token'],
+      ['/api/v1/outreach', workspaceId, 'Bearer fixture-session-token'],
+      ['/api/v1/worker-schedules', workspaceId, 'Bearer fixture-session-token'],
+    ]);
     for (const name of ['Company & Campaigns', 'Lead Discovery', 'Research', 'CRM', 'Outreach & Sales', 'Team & Audit']) {
       const tab = container.querySelector<HTMLButtonElement>(`#workspace-navigation button[aria-label="${name}"]`);
       expect(tab, name).not.toBeNull();
       await act(async () => tab!.click());
       expect(tab?.getAttribute('aria-current')).toBe('page');
       expect(container.querySelector('main h1')).not.toBeNull();
+      expect(container.querySelector('[aria-label="Workflow Guide"]')).not.toBeNull();
       const controlName = liveControls[name];
       if (controlName) {
         const control = container.querySelector(`[name="${controlName}"]`);
@@ -121,7 +129,7 @@ describe('workspace authentication gate', () => {
         expect(container.textContent).not.toContain('Read-only preview');
       }
     }
-    expect(fetchWorkspaces.mock.calls.slice(2).map(([url, init]) => [url, init.headers['x-workspace-id'], init.headers.Authorization])).toEqual([
+    expect(fetchWorkspaces.mock.calls.slice(2 + overviewRequests.length).map(([url, init]) => [url, init.headers['x-workspace-id'], init.headers.Authorization])).toEqual([
       ['/api/v1/company-intelligence', workspaceId, 'Bearer fixture-session-token'],
       ['/api/v1/discovery', workspaceId, 'Bearer fixture-session-token'],
       ['/api/v1/research', workspaceId, 'Bearer fixture-session-token'],

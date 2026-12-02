@@ -138,6 +138,7 @@ function CrmLead({ data, lead, role, busy, save, onDrafts }: {
   data: Rows; lead: PipelineRow; role: Role; busy: boolean; save: Save; onDrafts: () => void;
 }) {
   const write = canWrite(role) && !busy;
+  const approver = canManageTeam(role);
   const notes = rowsFor(data, 'notes').filter((row) => row.lead_id === lead.id);
   const tags = rowsFor(data, 'tags').filter((row) => row.lead_id === lead.id);
   const activity = rowsFor(data, 'activities').filter((row) => row.lead_id === lead.id);
@@ -161,19 +162,30 @@ function CrmLead({ data, lead, role, busy, save, onDrafts }: {
       <ul className="live-pipeline-list">{notes.map((row) => <li key={row.id}>{String(row.body)}</li>)}</ul>
     </section>
     <section className="panel live-pipeline-panel"><div className="panel-heading"><h2>Two-stage approvals</h2></div>
+      {!approver && <p className="access-notice">Only Founders and Admins can grant Stage A or Stage B approval.</p>}
       {rowsFor(data, 'research').filter((row) => row.lead_id === lead.id).map((row) => <div key={row.id}>
         <p>{String(row.summary)}</p>
         <p>Opportunity {String(row.opportunity_score)}/100 · Confidence {String(row.confidence_score)}/100</p>
       </div>)}
       <p>{isApproved ? 'Stage A approved' : 'Stage A review required before drafting.'}</p>
-      <button type="button" className="button button-primary" disabled={!canManageTeam(role) || busy || isApproved || !eligibleLead(lead)}
-        onClick={() => { void save('POST', 'approvals', { stage: 'lead_approval', leadId: lead.id }); }}>Approve Stage A</button>
+      <button type="button" className="button button-primary" disabled={!approver || busy || isApproved || !eligibleLead(lead)}
+        onClick={() => {
+          if (approver && !busy && !isApproved && eligibleLead(lead) &&
+            window.confirm(`Approve Stage A for ${String(lead.company_name)}? This allows outreach drafting once recipient requirements are met.`)) {
+            void save('POST', 'approvals', { stage: 'lead_approval', leadId: lead.id });
+          }
+        }}>Approve Stage A</button>
       {isApproved && <button type="button" className="button button-quiet" onClick={onDrafts}>Open outreach drafts</button>}
       {drafts.map((draft) => <section className="live-pipeline-review" key={draft.id}>
         <h3>{String(draft.subject)}</h3><p>From {String(draft.sender_email)} to {String(draft.recipient_email)}</p>
         <p>{String(draft.scheduled_for ?? 'Unscheduled')}</p><p className="live-draft-body">{String(draft.body)}</p>
-        <button className="button button-primary" type="button" disabled={!canManageTeam(role) || busy || !isApproved || draft.status !== 'draft' || !draft.content_hash}
-          onClick={() => { void save('POST', 'approvals', { stage: 'email_approval', leadId: lead.id, draftId: draft.id, snapshotHash: draft.content_hash }); }}>
+        <button className="button button-primary" type="button" disabled={!approver || busy || !isApproved || draft.status !== 'draft' || !draft.content_hash}
+          onClick={() => {
+            if (approver && !busy && isApproved && draft.status === 'draft' && draft.content_hash &&
+              window.confirm(`Approve this exact draft for ${String(draft.recipient_email)}? Stage B allows queueing after compliance checks.`)) {
+              void save('POST', 'approvals', { stage: 'email_approval', leadId: lead.id, draftId: draft.id, snapshotHash: draft.content_hash });
+            }
+          }}>
           {draft.email_approved ? 'Stage B approved' : 'Approve Stage B'}
         </button>
       </section>)}
@@ -218,7 +230,8 @@ export function LiveOutreach({ session, onAddLead }: ViewProps & { onAddLead: ()
           save={state.save} refresh={state.reload} />
         <LiveDeliveryInbox data={data} sales={write} save={state.save} />
         <PipelineCollection title="Suppression entries" path="suppressions" records={rowsFor(data, 'suppressions')}
-          recordLabel={(row) => labelFor(row, 'email_or_domain')} write={write} save={state.save} allowEdit={false} fields={[
+          recordLabel={(row) => labelFor(row, 'email_or_domain')} write={write} save={state.save} allowEdit={false}
+          restriction={!write ? 'Only Founders, Admins, and Business Developers can change suppression entries.' : undefined} fields={[
             required('emailOrDomain', 'Email or domain'), required('reason', 'Suppression reason'), { ...required('source', 'Source'), initial: 'manual' },
           ]}>
           {(entry) => <><p>{String(entry.reason)} · {String(entry.source)}</p>{write && entry.source !== 'delivery_inbound' && (

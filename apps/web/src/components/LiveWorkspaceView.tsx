@@ -1,15 +1,16 @@
-import { type WorkspaceSettings } from '@kodnexus/shared';
+import { canAssignRole, canChangeMember, canManageTeam, type WorkspaceSettings } from '@kodnexus/shared';
 import { useState } from 'react';
 import { CompanyCampaignsView } from '../company/CompanyCampaignsView.js';
-import type { CompanyChange, CompanyState } from '../company/model.js';
+import { canPlanCampaigns, type CompanyChange, type CompanyState } from '../company/model.js';
 import { TeamView } from '../TeamView.js';
 import { AdminPanel, AuditLog } from '../WorkspaceViews.js';
 import type { View } from '../WorkspaceShell.js';
-import type { Member } from '../workspace.js';
+import { countActiveFounders, type Member } from '../workspace.js';
 import type { WorkspaceSession } from './AuthWorkspaceGate.js';
 import { useLiveData } from './live-workspace-data.js';
 import { LiveWorkerStatus } from './LiveWorkerStatus.js';
 import { LiveCrm, LiveDiscovery, LiveOutreach, LiveResearch } from './pipeline/LivePipelineViews.js';
+import { LivePipelineOverview, WorkflowGuide } from './WorkflowGuide.js';
 
 type FoundationData = {
   settings: WorkspaceSettings;
@@ -32,6 +33,8 @@ function LiveCompany({ session }: { session: WorkspaceSession }) {
   }
 
   function changeCompany(change: CompanyChange) {
+    const plansCampaign = change.type === 'saveIcp' || change.type === 'saveCampaign';
+    if (!(plansCampaign ? canPlanCampaigns(session.actorRole) : canManageTeam(session.actorRole))) return;
     switch (change.type) {
       case 'saveProfile': void save('PUT', 'profile', change.fields); break;
       case 'approveProfile': void save('POST', 'profile/approve', { updatedAt: company.profileUpdatedAt }); break;
@@ -49,7 +52,7 @@ function LiveCompany({ session }: { session: WorkspaceSession }) {
   }
 
   return <>
-    <CompanyCampaignsView company={company} role={session.actorRole} onChange={changeCompany} onSectionChange={reload} />
+    <CompanyCampaignsView live company={company} role={session.actorRole} onChange={changeCompany} onSectionChange={reload} />
     {busy && <p role="status">Saving workspace data…</p>}
     {error && <p role="alert">{error}</p>}
   </>;
@@ -70,14 +73,20 @@ function LiveFoundation({ session }: { session: WorkspaceSession }) {
       ))}
     </nav>
     {!data ? <LoadStatus error={error} reload={reload} /> : <>
-      {section === 'Team' && <TeamView role={role} members={data.members} onInvite={(fullName, email, inviteRole) => {
+      {section === 'Team' && <TeamView live role={role} members={data.members} onInvite={(fullName, email, inviteRole) => {
+        if (busy || !canAssignRole(role, inviteRole)) return;
         void save('POST', 'invites', { fullName: fullName.trim() || undefined, email: email.trim(), role: inviteRole });
       }} onChange={(email, next) => {
         const member = data.members.find((item) => item.email === email);
-        if (member) void save(next ? 'PATCH' : 'DELETE', `members/${member.id}`, next ?? undefined);
+        if (busy || !member || !canChangeMember(role, member, next, countActiveFounders(data.members))) return;
+        const action = !next ? 'Remove' : next.status === 'inactive' && member.status !== 'inactive' ? 'Deactivate' : null;
+        if (action && !window.confirm(`${action} ${member.fullName}? They will lose workspace access.`)) return;
+        void save(next ? 'PATCH' : 'DELETE', `members/${member.id}`, next ?? undefined);
       }} />}
       {section === 'Audit Log' && <AuditLog role={role} entries={data.audit} />}
-      {section === 'Workspace Settings' && <AdminPanel role={role} settings={data.settings} onSave={(settings) => { void save('POST', 'settings', settings); }} />}
+      {section === 'Workspace Settings' && <AdminPanel role={role} settings={data.settings} onSave={(settings) => {
+        if (canManageTeam(role)) void save('POST', 'settings', settings);
+      }} />}
       {busy && <p role="status">Saving workspace data…</p>}
       {error && <p role="alert">{error}</p>}
     </>}
@@ -87,16 +96,11 @@ function LiveFoundation({ session }: { session: WorkspaceSession }) {
 export function LiveWorkspaceView({ view, session, workspaceName, onNavigate }: {
   view: View; session: WorkspaceSession; workspaceName: string; onNavigate: (view: View) => void;
 }) {
-  const [showWorkers, setShowWorkers] = useState(false);
-  if (view === 'Company & Campaigns') return <LiveCompany session={session} />;
-  if (view === 'Team & Audit') return <LiveFoundation session={session} />;
-  if (view === 'Lead Discovery') return <LiveDiscovery session={session} onManageCampaigns={() => onNavigate('Company & Campaigns')} />;
-  if (view === 'Research') return <LiveResearch session={session} onAddLead={() => onNavigate('Lead Discovery')} />;
-  if (view === 'CRM') return <LiveCrm session={session} onAddLead={() => onNavigate('Lead Discovery')} onDrafts={() => onNavigate('Outreach & Sales')} />;
-  if (view === 'Outreach & Sales') return <LiveOutreach session={session} onAddLead={() => onNavigate('Lead Discovery')} />;
+  const [showWorkers, setShowWorkers] = useState(true);
   if (view === 'Overview') return <>
     <div className="page-heading"><h1>{workspaceName}</h1><p>Your workspace is ready.</p></div>
-    <section className="panel"><div className="panel-heading"><h2>Workspace access</h2></div>
+    <LivePipelineOverview session={session} onNavigate={onNavigate} />
+    <section className="panel workspace-access"><div className="panel-heading"><h2>Workspace access</h2></div>
       <p>Signed in as {session.actorRole}.</p>
     </section>
     <section className="panel" aria-label="Worker status">
@@ -109,5 +113,15 @@ export function LiveWorkspaceView({ view, session, workspaceName, onNavigate }: 
     </section>
   </>;
 
-  return null;
+  const addLead = () => onNavigate('Lead Discovery');
+  const content = {
+    'Company & Campaigns': <LiveCompany session={session} />,
+    'Team & Audit': <LiveFoundation session={session} />,
+    'Lead Discovery': <LiveDiscovery session={session} onManageCampaigns={() => onNavigate('Company & Campaigns')} />,
+    Research: <LiveResearch session={session} onAddLead={addLead} />,
+    CRM: <LiveCrm session={session} onAddLead={addLead} onDrafts={() => onNavigate('Outreach & Sales')} />,
+    'Outreach & Sales': <LiveOutreach session={session} onAddLead={addLead} />,
+  };
+  if (!(view in content)) return null;
+  return <><WorkflowGuide view={view} />{content[view as keyof typeof content]}</>;
 }
