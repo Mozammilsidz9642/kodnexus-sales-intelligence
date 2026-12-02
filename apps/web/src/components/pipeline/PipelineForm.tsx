@@ -5,6 +5,7 @@ export type Option = { value: string; label: string };
 export type Field = {
   name: string; label: string; type?: 'text' | 'textarea' | 'email' | 'url' | 'number' | 'date' | 'datetime-local' | 'checkbox' | 'list' | 'json';
   required?: boolean; options?: readonly Option[]; initial?: string | boolean | number; locked?: boolean; column?: string;
+  wide?: boolean; hint?: string; rows?: number;
 };
 export type Rows = Record<string, PipelineRow[]>;
 export type Save = (method: string, path: string, body?: unknown) => Promise<boolean>;
@@ -26,9 +27,11 @@ function initialValue(field: Field, row?: PipelineRow) {
   return String(value ?? '');
 }
 
-export function PipelineForm({ fields, row, disabled, action, onSave }: {
+export function PipelineForm({ fields, row, disabled, action, onSave, className, onEdit }: {
   fields: Field[]; row?: PipelineRow; disabled?: boolean; action: string;
   onSave: (values: Record<string, unknown>) => Promise<boolean>;
+  className?: string;
+  onEdit?: () => void;
 }) {
   const [error, setError] = useState('');
 
@@ -58,12 +61,12 @@ export function PipelineForm({ fields, row, disabled, action, onSave }: {
     if (await onSave(payload) && !row) form.reset();
   }
 
-  return <form onSubmit={save}>
+  return <form onSubmit={save} onChange={onEdit} className={className}>
     <fieldset className="company-fields" disabled={disabled}>
       {fields.map((field) => {
         const common = { name: field.name, required: field.required, defaultValue: initialValue(field, row) };
         const locked = field.locked && Boolean(row);
-        return <label className={field.type === 'textarea' || field.type === 'json' ? 'company-wide' : undefined} key={field.name}>
+        return <label className={field.wide || field.type === 'textarea' || field.type === 'json' ? 'company-wide' : undefined} key={field.name}>
           {field.label}
           {field.options ? <select {...common}>{!locked && <option value="">Select {field.label.toLowerCase()}</option>}
             {locked && common.defaultValue && !field.options.some((option) => option.value === common.defaultValue) && (
@@ -72,9 +75,10 @@ export function PipelineForm({ fields, row, disabled, action, onSave }: {
             {field.options.filter((option) => !locked || option.value === common.defaultValue).map((option) =>
               <option key={option.value} value={option.value}>{option.label}</option>)}</select>
             : field.type === 'checkbox' ? <input type="checkbox" name={field.name} defaultChecked={common.defaultValue === 'true'} />
-            : field.type === 'textarea' || field.type === 'json' ? <textarea {...common} rows={field.type === 'json' ? 4 : 3} />
+            : field.type === 'textarea' || field.type === 'json' ? <textarea {...common} rows={field.rows ?? (field.type === 'json' ? 4 : 3)} />
             : <input {...common} type={field.type === 'list' ? 'text' : (field.type ?? 'text')} readOnly={locked}
               step={field.type === 'number' ? 'any' : field.type === 'datetime-local' ? '.001' : undefined} />}
+          {field.hint && <small className="field-hint">{field.hint}</small>}
         </label>;
       })}
       <div className="company-wide">
@@ -85,26 +89,36 @@ export function PipelineForm({ fields, row, disabled, action, onSave }: {
   </form>;
 }
 
-export function PipelineCollection({ title, records, recordLabel, fields, write, path, save, children, allowEdit = true, canEditRecord, restriction }: {
+export function PipelineCollection({ title, records, recordLabel, fields, write, path, save, children, allowEdit = true, canEditRecord, restriction, editorClassName, editAction }: {
   title: string; records: PipelineRow[]; recordLabel: (row: PipelineRow) => string;
-  fields: Field[]; write: boolean; path: string; save: Save; children?: (row: PipelineRow) => ReactNode;
+  fields: Field[]; write: boolean; path: string; save: Save; children?: (row: PipelineRow, hasUnsavedEdits: boolean) => ReactNode;
   allowEdit?: boolean; canEditRecord?: (row: PipelineRow) => boolean; restriction?: string;
+  editorClassName?: string; editAction?: string;
 }) {
   const [selected, setSelected] = useState('');
+  const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
   const row = records.find((record) => record.id === selected);
 
   return <section className="panel live-pipeline-panel" aria-label={title}>
     <div className="panel-heading"><h2>{title}</h2></div>
     {restriction && <p className="access-notice">{restriction}</p>}
     {records.length > 0 ? <label className="live-pipeline-picker">Saved {title.toLowerCase()}
-      <select value={row?.id ?? ''} onChange={(event) => setSelected(event.target.value)}>
+      <select value={row?.id ?? ''} onChange={(event) => {
+        setSelected(event.target.value);
+        setHasUnsavedEdits(false);
+      }}>
         <option value="">{write ? 'Create new' : 'Select a record'}</option>
         {records.map((record) => <option key={record.id} value={record.id}>{recordLabel(record)}</option>)}
       </select>
     </label> : <p className="panel-message">No {title.toLowerCase()} yet.</p>}
-    {row && children?.(row)}
-    {(write || row) && (!row || allowEdit) && <PipelineForm key={row?.id ?? 'new'} fields={fields} row={row}
-      disabled={!write || (row && canEditRecord ? !canEditRecord(row) : false)} action={row ? 'Save changes' : 'Add record'}
-      onSave={(values) => save(row ? 'PATCH' : 'POST', row ? `${path}/${row.id}` : path, values)} />}
+    {row && children?.(row, hasUnsavedEdits)}
+    {(write || row) && (!row || allowEdit) && <PipelineForm key={row?.id ?? 'new'} fields={fields} row={row} className={editorClassName}
+      onEdit={editorClassName ? () => setHasUnsavedEdits(true) : undefined}
+      disabled={!write || (row && canEditRecord ? !canEditRecord(row) : false)} action={row ? editAction ?? 'Save changes' : 'Add record'}
+      onSave={async (values) => {
+        const saved = await save(row ? 'PATCH' : 'POST', row ? `${path}/${row.id}` : path, values);
+        if (saved) setHasUnsavedEdits(false);
+        return saved;
+      }} />}
   </section>;
 }

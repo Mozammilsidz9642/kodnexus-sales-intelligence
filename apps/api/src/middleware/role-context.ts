@@ -74,6 +74,7 @@ export function roleContext(resolveActor?: ResolveActor) {
       const result = await verifySupabaseActor(authorization, workspaceId, c.env);
       if ('status' in result) {
         const { status, code, message } = result;
+        c.header('Cache-Control', 'no-store');
         if (status === 401) c.header('WWW-Authenticate', 'Bearer');
         return c.json({ error: { code, message } }, status);
       }

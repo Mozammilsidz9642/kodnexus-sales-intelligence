@@ -38,6 +38,14 @@ const liveViews = [
 export type View = (typeof views)[number]['name'] | (typeof liveViews)[number]['name'];
 export type Theme = 'light' | 'dark';
 
+export function ThemeToggle({ theme, onChange }: { theme: Theme; onChange: () => void }) {
+  const Icon = theme === 'light' ? Moon : Sun;
+  const label = theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme';
+  return <button type="button" className="icon-button theme-button" onClick={onChange} aria-label={label} title={label}>
+    <Icon size={19} aria-hidden="true" />
+  </button>;
+}
+
 type Props = {
   view: View;
   onViewChange: (view: View) => void;
@@ -64,7 +72,6 @@ export function WorkspaceShell({
   children,
 }: Props) {
   const SidebarIcon = collapsed ? PanelLeftOpen : PanelLeftClose;
-  const ThemeIcon = theme === 'light' ? Moon : Sun;
 
   return (
     <div className="workspace-shell" data-collapsed={collapsed} data-mode={live ? 'live' : 'preview'}>
@@ -137,15 +144,7 @@ export function WorkspaceShell({
                 <ChevronDown size={15} aria-hidden="true" />
               </span>
             </label>}
-            <button
-              type="button"
-              className="icon-button theme-button"
-              onClick={onThemeChange}
-              aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-              title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-            >
-              <ThemeIcon size={19} aria-hidden="true" />
-            </button>
+            <ThemeToggle theme={theme} onChange={onThemeChange} />
           </div>
         </header>
         <main className="page">{children}</main>

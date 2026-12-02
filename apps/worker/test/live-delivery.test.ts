@@ -19,8 +19,22 @@ it('uses the Resend idempotency header and injects a monitored opt-out footer', 
   expect(JSON.parse(String(init?.body))).toMatchObject({
     from: env.OUTREACH_FROM_EMAIL, to: [message.to], reply_to: env.OUTREACH_REPLY_TO_EMAIL,
     text: expect.stringContaining('reply with "unsubscribe" or email inbox@example.test'),
+    html: expect.stringContaining('>Approved body</p>'),
     headers: { 'List-Unsubscribe': '<mailto:inbox@example.test?subject=unsubscribe>' },
   });
+});
+
+it('formats separate paragraphs and escapes approved text rather than interpreting it as markup', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ id: 'provider-id' }));
+  const sender = createEmailSender({ ...env, RESEND_API_KEY: 're_fixture' }, 'resend', { fetcher });
+  const body = 'Hi,\n\nCan we compare A & B? <img src=x>\n\nBest,\nKodnexus';
+  await sender.send({ ...message, body });
+  const payload = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+  expect(payload.text).toBe(`${body}\n\nOpt out of future outreach: reply with "unsubscribe" or email inbox@example.test.\n`);
+  expect(payload.html).toContain('A &amp; B? &lt;img src=x&gt;');
+  expect(payload.html).toContain('Best,<br>Kodnexus');
+  expect(payload.html).not.toContain('<img');
+  expect(payload.html).toContain('Opt out of future outreach');
 });
 
 it('uses the reset window for definitive Resend daily quota rejection', async () => {
@@ -46,6 +60,7 @@ it('requires TLS and formats a single SMTP recipient with a stable Message-ID an
   expect(verify).toHaveBeenCalledOnce();
   expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
     to: message.to, replyTo: env.OUTREACH_REPLY_TO_EMAIL, text: expect.stringContaining('Opt out of future outreach'),
+    html: expect.stringContaining('>Approved body</p>'),
     messageId: `<kodnexus-${deliveryId}@example.test>`, disableFileAccess: true, disableUrlAccess: true,
   }));
   await expect(sender.send({ ...message, subject: 'Injection\r\nCc: x@example.test' })).rejects.toMatchObject({ code: 'invalid_message' });

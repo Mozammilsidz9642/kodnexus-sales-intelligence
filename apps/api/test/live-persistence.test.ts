@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import app from '../src/app.js';
-import { createAdminSupabaseClient, createUserSupabaseClient, isSupabaseConfigured } from '../src/lib/supabase.js';
+import { createAdminSupabaseClient, createPublicSupabaseClient, createUserSupabaseClient, isSupabaseConfigured } from '../src/lib/supabase.js';
 
 vi.mock('../src/lib/supabase.js', () => ({
-  createUserSupabaseClient: vi.fn(), createAdminSupabaseClient: vi.fn(), isSupabaseConfigured: vi.fn(),
+  createUserSupabaseClient: vi.fn(), createPublicSupabaseClient: vi.fn(), createAdminSupabaseClient: vi.fn(), isSupabaseConfigured: vi.fn(),
 }));
 
 const workspaceId = '00000000-0000-4000-8000-000000000001';
@@ -12,13 +12,14 @@ const recordId = '00000000-0000-4000-8000-000000000003';
 const from = vi.fn();
 const rpc = vi.fn();
 const getUser = vi.fn();
+const signInWithOtp = vi.fn();
 
 function query(data: unknown, error: { code: string } | null = null) {
   const result = { data, error };
   const promise = Promise.resolve(result);
-  const builder = { select: vi.fn(), eq: vi.fn(), order: vi.fn(), limit: vi.fn(), insert: vi.fn(), update: vi.fn(),
+  const builder = { select: vi.fn(), eq: vi.fn(), is: vi.fn(), order: vi.fn(), limit: vi.fn(), insert: vi.fn(), update: vi.fn(),
     maybeSingle: vi.fn().mockResolvedValue(result), then: promise.then.bind(promise) };
-  for (const method of [builder.select, builder.eq, builder.order, builder.limit, builder.insert, builder.update]) {
+  for (const method of [builder.select, builder.eq, builder.is, builder.order, builder.limit, builder.insert, builder.update]) {
     method.mockReturnValue(builder);
   }
   return builder;
@@ -35,6 +36,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(isSupabaseConfigured).mockReturnValue(true);
   vi.mocked(createUserSupabaseClient).mockReturnValue({ auth: { getUser }, from, rpc } as never);
+  vi.mocked(createPublicSupabaseClient).mockReturnValue({ auth: { signInWithOtp } } as never);
+  signInWithOtp.mockResolvedValue({ error: null });
   getUser.mockResolvedValue({ data: { user: { id: actorId } }, error: null });
   membership = query({ role: 'Founder' });
   from.mockReturnValueOnce(membership);
@@ -63,11 +66,26 @@ describe('live workspace persistence', () => {
     from.mockReturnValueOnce(invitations);
     const response = await request('foundation/invites', 'POST', { email: 'NEW@example.test', role: 'Viewer' });
     expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ data: { status: 'invited', emailDelivery: 'requested' } });
     expect(invitations.insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       workspace_id: workspaceId, email: 'new@example.test', role: 'Viewer',
     }));
     expect(from.mock.calls).toEqual([['workspace_members'], ['workspace_members']]);
+    expect(signInWithOtp).toHaveBeenCalledExactlyOnceWith({ email: 'new@example.test' });
     expect(createAdminSupabaseClient).not.toHaveBeenCalled();
+  });
+
+  it('keeps a failed email invitation pending and lets a manager resend after checking the scope', async () => {
+    signInWithOtp.mockResolvedValueOnce({ error: new Error('fixture mail provider failure') });
+    from.mockReturnValueOnce(query(null));
+    const invited = await request('foundation/invites', 'POST', { email: 'new@example.test', role: 'Viewer' });
+    expect(await invited.json()).toMatchObject({ data: { status: 'invited', emailDelivery: 'failed' } });
+    const pending = query({ email: 'new@example.test', role: 'Viewer' });
+    from.mockReturnValueOnce(membership).mockReturnValueOnce(pending);
+    const resent = await request(`foundation/invites/${recordId}/resend`, 'POST');
+    expect(await resent.json()).toMatchObject({ data: { emailDelivery: 'requested' } });
+    expect(pending.eq.mock.calls).toEqual([['workspace_id', workspaceId], ['id', recordId], ['status', 'invited']]);
+    expect(pending.is).toHaveBeenCalledWith('user_id', null);
   });
 
   it('persists workspace settings on the live settings endpoint', async () => {
@@ -140,5 +158,6 @@ describe('live workspace persistence', () => {
       'x-actor-role': 'Admin',
     })).status).toBe(403);
     expect(from.mock.calls).toEqual([['workspace_members']]);
+    expect(signInWithOtp).not.toHaveBeenCalled();
   });
 });

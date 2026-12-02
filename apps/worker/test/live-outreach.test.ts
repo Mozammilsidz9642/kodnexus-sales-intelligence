@@ -24,7 +24,7 @@ it('uses a saved registry citation and keeps research hypotheses and injected cl
   expect(prompt.instructions).not.toContain('500 percent');
   expect(output).toMatchObject({ subject: 'Reporting support for Pilot Ltd', followUpAngle: 'Ask about reporting', citations: [registry] });
   expect(output.body).toContain('Companies House register');
-  expect(output.body).toContain('no further email');
+  expect(output.body).toMatch(/^Hi,\n\n[\s\S]+\n\nBest,\nThe Kodnexus team$/);
   expect(output.body).not.toMatch(/500 percent|website|case study|manual reporting/i);
 });
 

@@ -44,7 +44,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0014', async (t) => {
+test('Supabase database migrations 0001–0015', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -57,7 +57,46 @@ test('Supabase database migrations 0001–0014', async (t) => {
   await applySql(db, '../migrations/0012_outreach_drafting_guardrails.sql');
   await applySql(db, '../migrations/0013_email_delivery_and_suppression.sql');
   await applySql(db, '../migrations/0014_worker_scheduler.sql');
+  await applySql(db, '../migrations/0015_team_invitation_otp.sql');
   const { rows: [workspaceA, workspaceB] } = await db.query('select * from fixture_ids order by label');
+
+  await t.test('OTP acceptance binds a verified invite and a revoked token loses RLS access immediately', async () => {
+    const user = '00000000-0000-4000-8000-000000000088';
+    await db.query('insert into auth.users (id, email) values ($1, $2)', [user, 'mixedcase@example.test']);
+    const memberId = await asAuthenticated(db, workspaceA.user_id, async (tx) => {
+      await tx.query(`insert into public.workspace_members (workspace_id, email, role)
+        values ($1, 'MixedCase@example.test', 'Researcher')`, [workspaceA.workspace_id]);
+      return (await tx.query('select id from public.workspace_members where lower(email) = $1', ['mixedcase@example.test'])).rows[0].id;
+    });
+    const visible = () => asAuthenticated(db, user, (tx) => tx.query('select id from public.workspaces'));
+    const accept = () => db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      return (await tx.query('select public.accept_workspace_invitations($1) as accepted', [user])).rows[0].accepted;
+    });
+    assert.deepEqual((await visible()).rows, []);
+    await assert.rejects(asAuthenticated(db, user, (tx) =>
+      tx.query('select public.accept_workspace_invitations($1)', [user])), { code: '42501' });
+    assert.equal(await accept(), false);
+    await db.query('update auth.users set email_confirmed_at = now() where id = $1', [user]);
+    assert.equal(await accept(), true);
+    assert.equal(await accept(), true);
+    assert.deepEqual((await visible()).rows, [{ id: workspaceA.workspace_id }]);
+
+    await asAuthenticated(db, workspaceA.user_id, (tx) =>
+      tx.query("update public.workspace_members set status = 'inactive' where id = $1", [memberId]));
+    assert.deepEqual((await visible()).rows, []);
+    assert.equal(await accept(), false);
+    await asAuthenticated(db, workspaceA.user_id, (tx) => tx.query('delete from public.workspace_members where id = $1', [memberId]));
+    assert.equal(await accept(), false);
+    const audit = await db.query('select action, actor_user_id from public.audit_logs where entity_id = $1 order by action', [memberId]);
+    assert.deepEqual(audit.rows, [
+      { action: 'workspace.invitation_accepted', actor_user_id: user },
+      { action: 'workspace.member_deactivated', actor_user_id: workspaceA.user_id },
+      { action: 'workspace.member_invited', actor_user_id: workspaceA.user_id },
+      { action: 'workspace.member_removed', actor_user_id: workspaceA.user_id },
+    ]);
+    await db.query('delete from public.audit_logs where entity_id = $1', [memberId]);
+  });
 
   await t.test('both authenticated founders see only their own rows in all 23 tables', async () => {
     for (const workspace of [workspaceA, workspaceB]) {

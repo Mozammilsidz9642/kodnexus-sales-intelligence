@@ -3,6 +3,7 @@ import {
   canChangeMember,
   canManageTeam,
   memberStatusSchema,
+  roleSchema,
   teamMemberInviteSchema,
   teamMemberRoleUpdateSchema,
   workspaceSettingsSchema,
@@ -19,6 +20,7 @@ import {
   type ResolveActor,
   type RoleContextEnv,
 } from '../middleware/role-context.js';
+import { sendInvitationCode } from './invitations.js';
 
 type MemberRoleState = {
   member: { role: Role; status: MemberStatus };
@@ -91,10 +93,27 @@ export function createFoundationRoutes({ resolveActor, resolveMemberRoleState }:
     const { role, workspaceId } = c.var.roleContext;
     if (!canAssignRole(role, invite.data.role)) return databaseFailure(c, { code: '42501' });
     // Pending invitations are scoped membership rows, as defined by migration 0001.
+    const email = invite.data.email.toLowerCase();
     const { error } = await c.var.liveClient!.from('workspace_members').insert({ workspace_id: workspaceId,
-      email: invite.data.email.toLowerCase(), full_name: invite.data.fullName, title: invite.data.title, role: invite.data.role });
+      email, full_name: invite.data.fullName, title: invite.data.title, role: invite.data.role });
     if (error) return databaseFailure(c, error);
-    return c.json({ data: { status: 'invited' } }, 201);
+    const sent = await sendInvitationCode(email, c.env);
+    return c.json({ data: { status: 'invited', emailDelivery: sent ? 'requested' : 'failed' } }, 201);
+  });
+
+  routes.post('/foundation/invites/:memberId/resend', withRole, requireLiveWorkspace, async (c) => {
+    const { role, workspaceId } = c.var.roleContext;
+    if (!canManageTeam(role)) return databaseFailure(c, { code: '42501' });
+    const memberId = parseUuid(c.req.param('memberId'));
+    if (!memberId) return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid member ID' } }, 400);
+    const { data, error } = await c.var.liveClient!.from('workspace_members').select('email, role')
+      .eq('workspace_id', workspaceId).eq('id', memberId).eq('status', 'invited').is('user_id', null).maybeSingle();
+    if (error) return databaseFailure(c, error);
+    if (!data) return c.json({ error: { code: 'NOT_FOUND', message: 'Pending invitation not found' } }, 404);
+    const invitedRole = roleSchema.safeParse(data.role);
+    if (!invitedRole.success || !canAssignRole(role, invitedRole.data)) return databaseFailure(c, { code: '42501' });
+    const sent = await sendInvitationCode(data.email, c.env);
+    return c.json({ data: { status: 'invited', emailDelivery: sent ? 'requested' : 'failed' } });
   });
 
   routes.on(['PATCH', 'DELETE'], '/foundation/members/:memberId', withRole, requireLiveWorkspace, async (c) => {

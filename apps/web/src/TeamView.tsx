@@ -5,8 +5,9 @@ import { countActiveFounders, type Member } from './workspace.js';
 
 type Props = {
   role: Role;
-  members: Member[];
+  members: (Member & { userId?: string | null })[];
   live?: boolean;
+  onResendInvite?: (email: string) => void;
   onInvite: (fullName: string, email: string, role: Role) => void;
   onChange: (email: string, next: Pick<Member, 'role' | 'status'> | null) => void;
 };
@@ -19,7 +20,7 @@ const roleCapabilities: Record<Role, { suitedFor: string; access: string }> = {
   Viewer: { suitedFor: 'Observers and stakeholders', access: 'Read-only access to permitted workspace records.' },
 };
 
-export function TeamView({ role, members, live = false, onInvite, onChange }: Props) {
+export function TeamView({ role, members, live = false, onInvite, onChange, onResendInvite }: Props) {
   const [inviteRole, setInviteRole] = useState<Role>('Viewer');
   const editable = canManageTeam(role);
   const activeFounders = countActiveFounders(members);
@@ -57,6 +58,7 @@ export function TeamView({ role, members, live = false, onInvite, onChange }: Pr
                 const nextStatus = status === 'active' ? 'inactive' : 'active';
                 const statusUpdate = { role: member.role, status: nextStatus } as const;
                 const lastFounder = member.role === 'Founder' && status === 'active' && activeFounders === 1;
+                const needsVerification = live && member.userId === null;
                 const restriction = !editable ? 'Requires Founder or Admin access.'
                   : !canAssignRole(role, member.role) ? 'Only Founders can manage Founder access.'
                   : lastFounder ? 'The workspace must keep its last active Founder.' : undefined;
@@ -92,7 +94,10 @@ export function TeamView({ role, members, live = false, onInvite, onChange }: Pr
                     </td>
                     <td>
                       <div className="row-actions">
-                        <button
+                        {status === 'invited' && needsVerification && <button type="button" className="button button-quiet"
+                          disabled={!onResendInvite || !canAssignRole(role, member.role)}
+                          title={restriction} onClick={() => onResendInvite?.(email)}>Resend code</button>}
+                        {!needsVerification && <button
                           type="button"
                           className="button button-quiet"
                           aria-label={`${status === 'active' ? 'Deactivate' : 'Activate'} ${fullName}`}
@@ -101,7 +106,7 @@ export function TeamView({ role, members, live = false, onInvite, onChange }: Pr
                           onClick={() => onChange(email, statusUpdate)}
                         >
                           {status === 'active' ? 'Deactivate' : 'Activate'}
-                        </button>
+                        </button>}
                         <button
                           type="button"
                           className="icon-button danger-button"
@@ -122,7 +127,8 @@ export function TeamView({ role, members, live = false, onInvite, onChange }: Pr
         </div>
       </section>
       <section className="panel invite-panel">
-        <div className="panel-heading"><h2>Invite member</h2></div>
+        <div className="panel-heading"><div><h2>Invite member</h2>
+          {live && <p>Teammates get access after they verify the one-time code sent to their email.</p>}</div></div>
         <form onSubmit={invite}>
           <fieldset className="invite-fields" disabled={!editable}>
             <label>Full name<input name="fullName" required /></label>

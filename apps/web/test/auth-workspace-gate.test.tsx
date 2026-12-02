@@ -1,11 +1,15 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.js';
 
-const { createClient, onAuthStateChange, unsubscribe, signInWithPassword, signUp, signOut } = vi.hoisted(() => ({
+const { createClient, onAuthStateChange, unsubscribe, signInWithPassword, signUp, signOut, setSession } = vi.hoisted(() => ({
   createClient: vi.fn(), onAuthStateChange: vi.fn(), unsubscribe: vi.fn(),
   signInWithPassword: vi.fn(), signUp: vi.fn(), signOut: vi.fn(),
+  setSession: vi.fn(),
 }));
 vi.mock('@supabase/supabase-js', () => ({ createClient }));
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
@@ -37,9 +41,10 @@ async function submit(fields: Record<string, string>) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
   for (const key of ['VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'VITE_SUPABASE_PUBLISHABLE_KEY']) vi.stubEnv(key, '');
   vi.stubGlobal('fetch', fetchWorkspaces);
-  createClient.mockReturnValue({ auth: { onAuthStateChange, signInWithPassword, signUp, signOut } });
+  createClient.mockReturnValue({ auth: { onAuthStateChange, signInWithPassword, signUp, signOut, setSession } });
   onAuthStateChange.mockImplementation((callback) => {
     callback('INITIAL_SESSION', null);
     return { data: { subscription: { unsubscribe } } };
@@ -53,12 +58,53 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  window.history.replaceState(null, '', '/');
   delete document.documentElement.dataset.theme;
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
 describe('workspace authentication gate', () => {
+  it('starts live sign-in in light mode and saves a charcoal dark mode preference', async () => {
+    configure();
+    await render();
+    expect(document.documentElement.dataset.theme).toBe('light');
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Switch to dark theme"]')!.click());
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(localStorage.getItem('kodnexus_web_theme')).toBe('dark');
+    const stylesheet = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/index.css'), 'utf8');
+    expect(stylesheet).toMatch(/:root\[data-theme="dark"\]\s*\{[^}]*--canvas: #09090b;[^}]*--surface: #141416;/);
+  });
+
+  it('verifies the code from an invite link and closes the live shell when access is revoked', async () => {
+    configure();
+    window.history.replaceState(null, '', '/?invite=1');
+    setSession.mockResolvedValue({ data: { session }, error: null });
+    let revoked = false;
+    fetchWorkspaces.mockImplementation(async (url: string) => {
+      if (url.endsWith('/invitations/verify')) return Response.json({ access_token: session.access_token, refresh_token: 'fixture-refresh' });
+      if (url.endsWith('/workspaces')) return Response.json({ workspaces: revoked ? [] : [{
+        workspace, membership: { id: actorId, workspaceId, userId: actorId, status: 'active', role: 'Researcher' },
+      }] });
+      if (revoked) return Response.json({ error: { code: 'FORBIDDEN', message: 'Active workspace membership is required' } }, { status: 403 });
+      return Response.json({ data: url.endsWith('/worker-schedules') ? { schedules: [] } : {} });
+    });
+    await render();
+    expect(container.querySelector('h1')?.textContent).toBe('Verify your email');
+    await submit({ email: 'Member@example.test', token: '012345' });
+    expect(fetchWorkspaces).toHaveBeenCalledWith('/api/v1/workspaces/invitations/verify', expect.objectContaining({
+      body: JSON.stringify({ email: 'member@example.test', token: '012345' }),
+    }));
+    expect(setSession).toHaveBeenCalledWith({ access_token: session.access_token, refresh_token: 'fixture-refresh' });
+    expect(container.textContent).toContain('Signed in as Researcher');
+    expect(window.location.search).toBe('');
+
+    revoked = true;
+    await act(async () => { container.querySelector<HTMLButtonElement>('#workspace-navigation [aria-label="Lead Discovery"]')!.click(); });
+    expect(container.querySelector('.workspace-shell')).toBeNull();
+    expect(container.textContent).toContain('Your access to the previous workspace has ended.');
+  });
+
   it('renders the existing preview without Supabase configuration', async () => {
     await render();
     expect(container.querySelector('h1')?.textContent).toBe('Overview');

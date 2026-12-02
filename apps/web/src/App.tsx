@@ -7,7 +7,7 @@ import { previewReducer, type PreviewJobs } from './discovery/preview.js';
 import { OutreachView } from './outreach/OutreachView.js';
 import { ResearchView } from './research/ResearchView.js';
 import { TeamView } from './TeamView.js';
-import { WorkspaceShell, type Theme, type View } from './WorkspaceShell.js';
+import { ThemeToggle, WorkspaceShell, type Theme, type View } from './WorkspaceShell.js';
 import { AdminPanel, AuditLog, Overview } from './WorkspaceViews.js';
 import { initialWorkspace, workspaceReducer } from './workspace.js';
 import { AuthWorkspaceGate, type WorkspaceSession } from './components/AuthWorkspaceGate.js';
@@ -26,27 +26,30 @@ function readTheme(): Theme {
 
 export default function App() {
   const [localPreview, setLocalPreview] = useState(false);
+  const [theme, setTheme] = useState(readTheme);
+  const toggleTheme = () => setTheme((current) => current === 'light' ? 'dark' : 'light');
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { window.localStorage.setItem(themeKey, theme); } catch { /* Theme still works without storage. */ }
+    return () => { delete document.documentElement.dataset.theme; };
+  }, [theme]);
   const client = !localPreview && isWebSupabaseConfigured() ? getBrowserSupabaseClient() : null;
 
-  if (!client) return <PreviewWorkspace />;
+  if (!client) return <PreviewWorkspace theme={theme} toggleTheme={toggleTheme} />;
   return (
-    <AuthWorkspaceGate client={client} onPreview={() => setLocalPreview(true)}>
-      {(session, name, signOut) => <LiveWorkspace key={session.workspaceId} session={session} name={name} signOut={signOut} />}
+    <AuthWorkspaceGate client={client} onPreview={() => setLocalPreview(true)}
+      themeControl={<ThemeToggle theme={theme} onChange={toggleTheme} />}>
+      {(session, name, signOut) => <LiveWorkspace key={session.workspaceId} session={session} name={name} signOut={signOut}
+        theme={theme} toggleTheme={toggleTheme} />}
     </AuthWorkspaceGate>
   );
 }
 
-function LiveWorkspace({ session, name, signOut }: {
+function LiveWorkspace({ session, name, signOut, theme, toggleTheme }: {
   session: WorkspaceSession; name: string; signOut: () => void;
-}) {
-  const [theme, setTheme] = useState<Theme>('dark');
+} & ThemeProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [view, setView] = useState<View>('Overview');
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    return () => { delete document.documentElement.dataset.theme; };
-  }, [theme]);
 
   return (
     <WorkspaceShell
@@ -57,30 +60,22 @@ function LiveWorkspace({ session, name, signOut }: {
       collapsed={collapsed}
       onCollapse={() => setCollapsed((current) => !current)}
       theme={theme}
-      onThemeChange={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
+      onThemeChange={toggleTheme}
     >
       <LiveWorkspaceView key={view} view={view} session={session} workspaceName={name} onNavigate={setView} />
     </WorkspaceShell>
   );
 }
 
-function PreviewWorkspace() {
-  const [theme, setTheme] = useState(readTheme);
+type ThemeProps = { theme: Theme; toggleTheme: () => void };
+
+function PreviewWorkspace({ theme, toggleTheme }: ThemeProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [view, setView] = useState<View>('Overview');
   const [role, setRole] = useState<Role>('Founder');
   const [workspace, dispatch] = useReducer(workspaceReducer, initialWorkspace);
   const [discoverySources, setDiscoverySources] = useState(initialDiscoverySources);
   const [previewJobs, dispatchPreview] = useReducer(previewReducer, {} as PreviewJobs);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    try {
-      window.localStorage.setItem(themeKey, theme);
-    } catch {
-      // The toggle still works in sessions where storage is unavailable.
-    }
-  }, [theme]);
 
   function navigate(next: View) {
     setView(next);
@@ -99,7 +94,7 @@ function PreviewWorkspace() {
       collapsed={collapsed}
       onCollapse={() => setCollapsed((current) => !current)}
       theme={theme}
-      onThemeChange={() => setTheme((current) => current === 'light' ? 'dark' : 'light')}
+      onThemeChange={toggleTheme}
     >
       {view === 'Overview' && <Overview {...workspace} role={role} onNavigate={navigate} />}
       {view === 'Company & Campaigns' && (

@@ -2,14 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 import type { WorkspaceSession } from './AuthWorkspaceGate.js';
 
 type Resource = 'foundation' | 'company-intelligence' | 'discovery' | 'research' | 'crm' | 'outreach' | 'worker-schedules';
+export const workspaceAccessLostEvent = 'kodnexus:workspace-access-lost';
 
 async function requestWorkspace<T>(session: Pick<WorkspaceSession, 'accessToken' | 'workspaceId'>, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api/v1/${path}`, {
+    cache: 'no-store',
     ...init,
     headers: { Authorization: `Bearer ${session.accessToken}`, 'x-workspace-id': session.workspaceId,
       ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
   });
   const payload = await response.json().catch(() => null);
+  if (response.status === 403 && payload?.error?.message === 'Active workspace membership is required') {
+    window.dispatchEvent(new CustomEvent(workspaceAccessLostEvent, { detail: session.workspaceId }));
+  }
   if (!response.ok || !payload?.data) throw new Error(payload?.error?.message ?? 'Workspace data is unavailable.');
   return payload.data as T;
 }
@@ -45,13 +50,14 @@ export function useLiveData<T>(session: WorkspaceSession, resource: Resource, po
     return () => window.clearTimeout(timer);
   }, [data, busy, pollWhile]);
 
-  async function save(method: string, path: string, body?: unknown) {
+  async function save(method: string, path: string, body?: unknown, onSaved?: (result: unknown) => void) {
     if (writing.current) return false;
     writing.current = true;
     setBusy(true);
     setError('');
     try {
-      await requestWorkspace(session, `${resource}/${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+      const result = await requestWorkspace(session, `${resource}/${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+      onSaved?.(result);
       polls.current = 0;
       try {
         setData(await requestWorkspace<T>(session, resource));

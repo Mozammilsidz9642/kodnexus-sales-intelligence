@@ -60,14 +60,18 @@ export function LiveDraftWorkbench({ data, approved, sales, manager, save, refre
     </section>}
     <PipelineCollection title="Email drafts and queue" path="drafts" records={rowsFor(data, 'drafts')}
       recordLabel={(row) => labelFor(row, 'subject')} write={sales && permitted.length > 0}
+      editorClassName="email-draft-editor" editAction="Save draft changes"
       restriction={!manager ? 'Only Founders and Admins can grant Stage B approval.' : undefined}
       save={saveDraft} canEditRecord={(row) => approved.some(({ id }) => id === row.lead_id) &&
         ['draft', 'approved', 'queued', 'blocked', 'failed'].includes(String(row.status))}
       fields={[
-        contactField, required('senderEmail', 'Sender email', 'email'), required('subject', 'Subject'),
-        required('body', 'Message body', 'textarea'), { name: 'scheduledFor', label: 'Scheduled for', type: 'datetime-local' },
+        contactField, required('senderEmail', 'Sender email', 'email'),
+        { ...required('subject', 'Subject'), wide: true, hint: 'Make it specific to the recipient and keep it short.' },
+        { ...required('body', 'Message body', 'textarea'), rows: 10,
+          hint: 'Use short paragraphs, one clear question, and a Kodnexus sign-off. Check that each claim is supported by the source evidence.' },
+        { name: 'scheduledFor', label: 'Scheduled for', type: 'datetime-local' },
       ]}>
-      {(draft) => {
+      {(draft, hasUnsavedEdits) => {
         const lead = leads.find(({ id }) => id === draft.lead_id);
         const stageA = approved.some(({ id }) => id === draft.lead_id);
         const stageB = rowsFor(data, 'approvals').find((approval) => approval.draft_id === draft.id && approval.stage === 'email_approval');
@@ -81,6 +85,8 @@ export function LiveDraftWorkbench({ data, approved, sales, manager, save, refre
             ? 'matched' : check?.suppressed === false ? 'clear' : 'unavailable'}</p>
           {typeof check?.block_reason === 'string' && <p>{reasons[check.block_reason] ?? check.block_reason}</p>}
           <p>To {String(draft.recipient_email)} · Source {String(draft.recipient_source_ref ?? 'Review required')}</p>
+          <p className="field-hint">Saving a change to approved content or recipient details requires a new Stage B review.</p>
+          {hasUnsavedEdits && <p role="status" className="access-notice">Save your draft changes before approving or queueing this message.</p>}
           {typeof draft.generation_provider === 'string' && <>
             <p>{draft.generation_provider} · {String(draft.generation_model)}</p>
             <p>Follow-up angle for review · {String(draft.follow_up_angle)}</p>
@@ -88,16 +94,16 @@ export function LiveDraftWorkbench({ data, approved, sales, manager, save, refre
               typeof url === 'string' && /^https?:\/\//i.test(url) && <li key={url}><a href={url} rel="noreferrer" target="_blank">{url}</a></li>)}</ul>}
           </>}
           {manager && draft.status === 'draft' && <button type="button" className="button button-primary"
-            disabled={!cleared || !stageA || !draft.content_hash}
+            disabled={hasUnsavedEdits || !cleared || !stageA || !draft.content_hash}
             onClick={() => {
-              if (cleared && stageA && draft.content_hash &&
+              if (!hasUnsavedEdits && cleared && stageA && draft.content_hash &&
                 window.confirm(`Approve this exact draft for ${String(draft.recipient_email)}? Stage B allows queueing after compliance checks.`)) {
                 void save('POST', 'approvals', { stage: 'email_approval', leadId: draft.lead_id, draftId: draft.id,
                   snapshotHash: draft.content_hash });
               }
             }}>Approve Stage B</button>}
           {sales && (draft.status === 'approved' || draft.status === 'queued') && <button type="button" className="button button-quiet"
-            disabled={draft.status !== 'queued' && (!cleared || !stageA || !approvedB)}
+            disabled={draft.status !== 'queued' && (hasUnsavedEdits || !cleared || !stageA || !approvedB)}
             onClick={() => { void save('POST', `drafts/${draft.id}/${draft.status === 'queued' ? 'cancel' : 'queue'}`); }}>
             {draft.status === 'queued' ? 'Cancel queue request' : 'Queue approved draft'}
           </button>}

@@ -67,6 +67,11 @@ const serverAuthOptions = {
   persistSession: false,
 };
 
+export function createPublicSupabaseClient(bindings?: SupabaseEnv): SupabaseClient | null {
+  const { url, publicKey } = readSettings(bindings);
+  return url && publicKey ? createClient(url, publicKey, { auth: serverAuthOptions }) : null;
+}
+
 /** Request-scoped client that queries PostgREST under the caller's RLS policies. */
 export function createUserSupabaseClient(token: string, bindings?: SupabaseEnv): SupabaseClient | null {
   const { url, publicKey } = readSettings(bindings);

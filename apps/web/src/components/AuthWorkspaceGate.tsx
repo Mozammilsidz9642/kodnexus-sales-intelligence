@@ -3,6 +3,8 @@ import {
 } from '@kodnexus/shared';
 import type { Session, SupabaseClient } from '@supabase/supabase-js';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { InvitationSignIn } from './InvitationSignIn.js';
+import { workspaceAccessLostEvent } from './live-workspace-data.js';
 
 export type WorkspaceSession = {
   workspaceId: string;
@@ -14,16 +16,17 @@ export type WorkspaceSession = {
 type GateProps = {
   client: SupabaseClient;
   onPreview: () => void;
+  themeControl: ReactNode;
   children: (context: WorkspaceSession, name: string, signOut: () => void) => ReactNode;
 };
 
-function GatePanel({ title, children, onPreview }: {
-  title: string; children: ReactNode; onPreview?: () => void;
+function GatePanel({ title, children, onPreview, themeControl }: {
+  title: string; children: ReactNode; onPreview?: () => void; themeControl: ReactNode;
 }) {
   return (
     <main className="auth-gate">
       <section className="auth-card" aria-labelledby="auth-title">
-        <p className="auth-brand">Kodnexus Sales Intelligence</p>
+        <div className="auth-card-header"><p className="auth-brand">Kodnexus Sales Intelligence</p>{themeControl}</div>
         <h1 id="auth-title">{title}</h1>
         {children}
         {onPreview && <button type="button" className="button button-quiet" onClick={onPreview}>Continue in Local Preview</button>}
@@ -32,8 +35,9 @@ function GatePanel({ title, children, onPreview }: {
   );
 }
 
-function SignIn({ client, onPreview, onSession }: {
+function SignIn({ client, onPreview, onSession, onInvitation, themeControl }: {
   client: SupabaseClient; onPreview: () => void; onSession: (session: Session) => void;
+  onInvitation: () => void; themeControl: ReactNode;
 }) {
   const [signUp, setSignUp] = useState(false);
   const [pending, setPending] = useState(false);
@@ -64,7 +68,7 @@ function SignIn({ client, onPreview, onSession }: {
   }
 
   return (
-    <GatePanel title={title} onPreview={onPreview}>
+    <GatePanel title={title} onPreview={onPreview} themeControl={themeControl}>
       <form className="auth-form" onSubmit={submit}>
         <label>Email<input name="email" type="email" autoComplete="email" required /></label>
         <label>Password<input name="password" type="password" autoComplete={signUp ? 'new-password' : 'current-password'} required /></label>
@@ -77,6 +81,7 @@ function SignIn({ client, onPreview, onSession }: {
         setError('');
         setNotice('');
       }}>{signUp ? 'Sign In instead' : 'Create an account'}</button>
+      <button type="button" className="button button-quiet" disabled={pending} onClick={onInvitation}>Sign in with an email code</button>
     </GatePanel>
   );
 }
@@ -91,8 +96,8 @@ async function workspaceRequest(accessToken: string, init: RequestInit = {}) {
   return response.json() as Promise<unknown>;
 }
 
-function SignedInWorkspace({ session, onPreview, signOut, children }: {
-  session: Session; onPreview: () => void; signOut: () => void; children: GateProps['children'];
+function SignedInWorkspace({ session, onPreview, signOut, children, themeControl }: {
+  session: Session; onPreview: () => void; signOut: () => void; children: GateProps['children']; themeControl: ReactNode;
 }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceAccess[]>();
   const [selectedId, setSelectedId] = useState('');
@@ -100,22 +105,48 @@ function SignedInWorkspace({ session, onPreview, signOut, children }: {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState('');
   const [creating, setCreating] = useState(false);
+  const [accessLost, setAccessLost] = useState(false);
   const workspaceVersion = useRef(0);
+  const activeWorkspace = useRef<string>(undefined);
   const { access_token: accessToken, user: { id: actorId } } = session;
 
   useEffect(() => {
     const controller = new AbortController();
-    const version = workspaceVersion.current;
-    const isCurrent = () => !controller.signal.aborted && version === workspaceVersion.current;
-    void workspaceRequest(accessToken, { signal: controller.signal })
+    let checking = false;
+    async function refresh() {
+      if (checking) return;
+      checking = true;
+      const version = workspaceVersion.current;
+      const isCurrent = () => !controller.signal.aborted && version === workspaceVersion.current;
+      await workspaceRequest(accessToken, { signal: controller.signal })
       .then((payload) => workspaceListSchema.parse(payload))
       .then(({ workspaces: entries }) => {
         if (!isCurrent()) return;
-        setWorkspaces(entries.filter(({ membership }) => membership.userId === actorId));
+        const active = entries.filter(({ membership }) => membership.userId === actorId);
+        if (activeWorkspace.current && !active.some(({ workspace }) => workspace.id === activeWorkspace.current)) setAccessLost(true);
+        setWorkspaces(active);
         setLoadError(false);
       })
-      .catch(() => { if (isCurrent()) setLoadError(true); });
-    return () => controller.abort();
+      .catch(() => { if (isCurrent()) setLoadError(true); })
+      .finally(() => { checking = false; });
+    }
+    function loseAccess(event: Event) {
+      const workspaceId: string = (event as CustomEvent<string>).detail;
+      workspaceVersion.current++;
+      setAccessLost(true);
+      setWorkspaces((current) => current?.filter(({ workspace }) => workspace.id !== workspaceId));
+      setLoadAttempt((attempt) => attempt + 1);
+    }
+    void refresh();
+    const interval = window.setInterval(refresh, 30_000);
+    window.addEventListener('focus', refresh);
+    window.addEventListener(workspaceAccessLostEvent, loseAccess);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener(workspaceAccessLostEvent, loseAccess);
+    };
   }, [accessToken, actorId, loadAttempt]);
 
   async function createWorkspace(event: FormEvent<HTMLFormElement>) {
@@ -149,6 +180,7 @@ function SignedInWorkspace({ session, onPreview, signOut, children }: {
   }
 
   const selected = workspaces?.find(({ workspace }) => workspace.id === selectedId) ?? workspaces?.[0];
+  useEffect(() => { activeWorkspace.current = selected?.workspace.id; }, [selected?.workspace.id]);
   if (selected && !loadError) {
     return (
       <>
@@ -165,7 +197,8 @@ function SignedInWorkspace({ session, onPreview, signOut, children }: {
   }
 
   return (
-    <GatePanel title={workspaces && !loadError ? 'Create your workspace' : 'Your workspaces'} onPreview={onPreview}>
+    <GatePanel title={workspaces && !loadError ? 'Create your workspace' : 'Your workspaces'} onPreview={onPreview} themeControl={themeControl}>
+      {accessLost && <p role="status">Your access to the previous workspace has ended.</p>}
       {loadError ? (
         <>
           <p role="alert">Could not load your workspaces.</p>
@@ -188,9 +221,19 @@ function SignedInWorkspace({ session, onPreview, signOut, children }: {
   );
 }
 
-export function AuthWorkspaceGate({ client, onPreview, children }: GateProps) {
+export function AuthWorkspaceGate({ client, onPreview, children, themeControl }: GateProps) {
   const [session, setSession] = useState<Session | null>();
   const [error, setError] = useState('');
+  const [invitation, setInvitation] = useState(() => new URLSearchParams(window.location.search).get('invite') === '1');
+
+  function closeInvitation() {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('invite')) {
+      url.searchParams.delete('invite');
+      window.history.replaceState(window.history.state, '', url);
+    }
+    setInvitation(false);
+  }
 
   useEffect(() => {
     const { data: { subscription } } = client.auth.onAuthStateChange((_event, nextSession) => {
@@ -210,12 +253,18 @@ export function AuthWorkspaceGate({ client, onPreview, children }: GateProps) {
     }
   }
 
-  if (session === undefined) return <GatePanel title="Sign In" onPreview={onPreview}><p role="status">Checking session…</p></GatePanel>;
-  if (!session) return <SignIn client={client} onPreview={onPreview} onSession={setSession} />;
+  if (invitation) return <GatePanel title="Verify your email" onPreview={onPreview} themeControl={themeControl}>
+    <InvitationSignIn client={client} onBack={closeInvitation} onSession={(verified) => {
+      setSession(verified);
+      closeInvitation();
+    }} />
+  </GatePanel>;
+  if (session === undefined) return <GatePanel title="Sign In" onPreview={onPreview} themeControl={themeControl}><p role="status">Checking session…</p></GatePanel>;
+  if (!session) return <SignIn client={client} onPreview={onPreview} onSession={setSession} onInvitation={() => setInvitation(true)} themeControl={themeControl} />;
   return (
     <>
       {error && <p className="auth-error" role="alert">{error}</p>}
-      <SignedInWorkspace key={session.user.id} session={session} onPreview={onPreview} signOut={() => { void signOut(); }}>
+      <SignedInWorkspace key={session.user.id} session={session} onPreview={onPreview} signOut={() => { void signOut(); }} themeControl={themeControl}>
         {children}
       </SignedInWorkspace>
     </>

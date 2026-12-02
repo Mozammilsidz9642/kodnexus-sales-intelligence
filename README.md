@@ -19,6 +19,19 @@ Open the URL printed by Vite. Its development proxy forwards `/api/v1` to the lo
 
 In the signed-in workspace, discovery uses the saved ICP, active offering, and enabled sources for an active campaign. Review Stage A in CRM before creating an outreach draft, then review Stage B against the saved draft before queuing it. These screens persist job and queue requests in Supabase. Message delivery requires a separate worker integration.
 
+### Team invitations by email
+
+Apply [migration 0015](supabase/migrations/0015_team_invitation_otp.sql) after `0014`. In Supabase Auth, enable the email provider and email confirmations, allow new users to sign up for first-time invitees, and set **Site URL** to the deployed web origin. Customize the **Magic Link** email template to show the code and point to the verification screen. For example:
+
+```html
+<p>Your Kodnexus sign-in code is <strong>{{ .Token }}</strong>.</p>
+<p><a href="{{ .SiteURL }}/?invite=1">Open Kodnexus to verify your email</a></p>
+```
+
+Supabase’s default mailer is restricted to project team addresses. Configure an authorized custom SMTP sender in **Supabase Auth** for teammates outside that list. This mailer sends sign-in codes independently of the outreach worker. See the [official email template guide](https://supabase.com/docs/guides/auth/auth-email-templates) and [custom SMTP setup](https://supabase.com/docs/guides/auth/auth-smtp).
+
+In **Team & Audit**, invite a test teammate and check that the member stays **Invited** until they enter the code. Use **Resend code** if the provider rejects or expires the first code. Then deactivate or remove the teammate and confirm that their existing session loses access to this workspace and that the action appears in the Audit Log. Access to other workspaces follows their own memberships.
+
 ## Run the UK-only Companies House pilot
 
 Apply migration [0010](supabase/migrations/0010_discovery_worker_leases.sql). Configure `SUPABASE_URL`, a server-only `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_SECRET_KEY`, and a worker-only `COMPANIES_HOUSE_API_KEY`. In the signed-in workspace, enable the `companies_house` source with United Kingdom coverage, use an active Automatic or Hybrid campaign linked to an active offering and a UK ICP, then queue a job from Lead Discovery.

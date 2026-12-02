@@ -36,15 +36,24 @@ type SmtpConnection = {
 const address = z.email().max(254);
 const deliveryKey = /^outreach\/[0-9a-f-]{36}$/i;
 
+function escapeHtml(text: string) {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+
 function formatMessage(message: DispatchMessage, authorizedSender: string, replyTo: string) {
   if (!deliveryKey.test(message.key) || message.from.trim().toLowerCase() !== authorizedSender.toLowerCase() ||
     !address.safeParse(message.to).success || !message.subject.trim() || /[\r\n\x00]/.test(message.subject) ||
     message.subject.length > 500 || !message.body.trim() || Buffer.byteLength(message.body) > 50_000) {
     throw new DeliveryFailure('invalid_message');
   }
+  const body = message.body.trimEnd().replace(/\r\n?/g, '\n');
+  const footer = `Opt out of future outreach: reply with "unsubscribe" or email ${replyTo}.`;
+  const paragraphs = body.split(/\n[ \t]*\n+/).map((paragraph) =>
+    `<p style="margin:0 0 16px;white-space:pre-wrap">${escapeHtml(paragraph).replaceAll('\n', '<br>')}</p>`).join('');
   return {
     from: authorizedSender, to: message.to, subject: message.subject,
-    text: `${message.body.trimEnd()}\n\nOpt out of future outreach: reply with "unsubscribe" or email ${replyTo}.\n`,
+    text: `${body}\n\n${footer}\n`,
+    html: `<!doctype html><html lang="en"><body><main style="max-width:600px;margin:0 auto;padding:20px 12px;font:15px/1.55 Arial,sans-serif">${paragraphs}<p style="margin:24px 0 0;padding-top:12px;border-top:1px solid #aaa;font-size:13px">${escapeHtml(footer)}</p></main></body></html>`,
     replyTo,
     headers: { 'List-Unsubscribe': `<mailto:${encodeURIComponent(replyTo).replace('%40', '@')}?subject=unsubscribe>` },
   };
