@@ -32,7 +32,7 @@ export function LivePipelineOverview({ session, onNavigate, onReview }: {
   const resources = [discovery, research, outreach];
   const leadCount = (queue: ReviewQueue) => research.data && outreach.data && rowsFor(research.data, 'leads').filter((lead) =>
     leadQueue(lead, rowsFor(research.data!, 'research').find((item) => item.lead_id === lead.id),
-      rowsFor(outreach.data!, 'approvals')) === queue).length;
+      rowsFor(outreach.data!, 'approvals'), rowsFor(outreach.data!, 'contacts'), rowsFor(outreach.data!, 'recipientReviews')) === queue).length;
   const failed = discovery.data && research.data && outreach.data && [
     ...rowsFor(discovery.data, 'jobs'), ...rowsFor(research.data, 'jobs'), ...rowsFor(outreach.data, 'draftJobs'),
     ...rowsFor(outreach.data, 'deliveries'),

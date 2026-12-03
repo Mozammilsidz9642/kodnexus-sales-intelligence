@@ -42,7 +42,7 @@ describe('live pipeline persistence', () => {
     ['discovery', ['data_sources', 'discovery_jobs', 'campaigns', 'leads']],
     ['research', ['leads', 'company_research_findings', 'company_research', 'research_jobs', 'ai_provider_quotas', 'lead_contacts']],
     ['crm', ['leads', 'workspace_members', 'lead_notes', 'lead_tags', 'lead_activity_events', 'approval_records', 'company_research',
-      'research_jobs', 'lead_contacts', 'outreach_recipient_reviews', 'email_drafts_and_queue']],
+      'lead_source_records', 'research_jobs', 'lead_contacts', 'outreach_recipient_reviews', 'email_drafts_and_queue']],
     ['outreach', ['leads', 'approval_records', 'email_drafts_and_queue', 'outreach_draft_compliance', 'lead_contacts', 'outreach_recipient_reviews',
       'outreach_draft_jobs', 'outbound_deliveries', 'outreach_inbound_events', 'email_replies', 'suppression_entries', 'follow_up_tasks', 'meetings', 'deals']],
   ])('scopes every %s read to the verified workspace', async (path, tables) => {
@@ -72,6 +72,8 @@ describe('live pipeline persistence', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(research.select).toHaveBeenCalledWith(expect.stringContaining('grounding:raw_evidence_json->grounding'));
+    expect(research.select).toHaveBeenCalledWith(expect.stringContaining('evidence_sources:raw_evidence_json->sources'));
+    expect(leads.select).toHaveBeenCalledWith(expect.stringContaining('city,region_state'));
     expect(reviews.select).not.toHaveBeenCalledWith(expect.stringContaining(',evidence'));
     expect(await response.json()).toMatchObject({ data: {
       leads: [

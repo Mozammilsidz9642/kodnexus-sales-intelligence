@@ -52,13 +52,14 @@ export function createCrmRoutes(resolveActor?: ResolveActor) {
   const operator = pipelineWrite();
 
   routes.get('/crm', withRole, requireLiveWorkspace, readPipeline({
-    leads: leadRead,
+    leads: { ...leadRead, columns: `${leadRead.columns},city,region_state` },
     members: { table: 'workspace_members', columns: 'id,full_name,email,role,status' },
     notes: { table: 'lead_notes', newestBy: 'created_at', columns: 'id,lead_id,body,author_member_id,created_at' },
     tags: { table: 'lead_tags', columns: 'id,lead_id,tag_label' },
     activities: { table: 'lead_activity_events', newestBy: 'created_at', columns: 'id,lead_id,description,event_type,created_at' },
     approvals: { table: 'approval_records', newestBy: 'decided_at', columns: 'id,entity_id,draft_id,stage,decision,snapshot_hash,decided_at,invalidated_at' },
-    research: { table: 'company_research', newestBy: 'updated_at', columns: 'id,lead_id,summary,opportunity_score,service_fit_score,confidence_score,verified_website_url,qualification_status,source_urls,grounding:raw_evidence_json->grounding,officer_provenance:raw_evidence_json->registry,domain_mail:raw_evidence_json->domainMail' },
+    research: { table: 'company_research', newestBy: 'updated_at', columns: 'id,lead_id,summary,recommended_angle,opportunity_score,service_fit_score,confidence_score,verified_website_url,qualification_status,source_urls,grounding:raw_evidence_json->grounding,evidence_sources:raw_evidence_json->sources,officer_provenance:raw_evidence_json->registry,domain_mail:raw_evidence_json->domainMail' },
+    registrySources: { table: 'lead_source_records', columns: 'id,lead_id,provider_key,external_id,source_url,sic_codes:metadata_json->sicCodes' },
     researchJobs: { table: 'research_jobs', newestBy: 'updated_at', columns: 'id,lead_id,status,error_code,next_attempt_at' },
     contacts: { table: 'lead_contacts', newestBy: 'created_at', columns: 'id,lead_id,full_name,designation,email,source_ref,verification_status,mailbox_confirmed,mx_status,mx_checked_at,public_source_evidence' },
     recipientReviews: { table: 'outreach_recipient_reviews', newestBy: 'reviewed_at', columns: 'id,lead_id,contact_id,email,source_ref,subscriber_type,basis,reviewed_by,reviewed_at' },

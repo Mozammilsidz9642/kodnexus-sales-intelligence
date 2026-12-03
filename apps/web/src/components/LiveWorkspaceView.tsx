@@ -145,8 +145,7 @@ export function LiveWorkspaceView({ view, session, workspaceName, onNavigate, on
     'Lead Discovery': <LiveDiscovery session={session} onManageCampaigns={() => onNavigate('Company & Campaigns')} />,
     Research: <LiveResearch session={session} onAddLead={addLead} />,
     CRM: <LiveCrm session={session} onAddLead={addLead} onDrafts={() => onNavigate('Outreach & Sales')} />,
-    'Lead Review': <LiveLeadReview session={session} initialQueue={reviewQueue === 'Drafts Awaiting Stage B' ? undefined : reviewQueue}
-      onCompliance={() => onNavigate('Outreach & Sales')} />,
+    'Lead Review': <LiveLeadReview session={session} initialQueue={reviewQueue === 'Drafts Awaiting Stage B' ? undefined : reviewQueue} />,
     'Email Review': <LiveEmailReview session={session} awaitingOnly={reviewQueue === 'Drafts Awaiting Stage B'} />,
     'Outreach & Sales': <LiveOutreach session={session} onAddLead={addLead} />,
   };

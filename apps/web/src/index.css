@@ -172,6 +172,26 @@ button:disabled, select:disabled, fieldset:disabled { cursor: not-allowed; }
 .email-review-grid > div { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
 .email-review-grid a, .review-email-body { overflow-wrap: anywhere; }
 .review-email-body { white-space: pre-wrap; margin-block: 12px; }
+.lead-review-list, .lead-review-card, .lead-review-block, .lead-contact, .lead-clearance { display: grid; gap: 10px; min-width: 0; }
+.lead-review-card { border: 1px solid var(--line); background: var(--surface); border-radius: 12px; padding: 16px; }
+.lead-review-card-header, .lead-review-actions, .lead-review-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.lead-review-card-header { justify-content: space-between; }
+.lead-review-card h2 { font-size: 1.05rem; font-weight: 700; }
+.lead-review-card h3, .lead-review-card h4 { font-weight: 650; }
+.lead-review-scores { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.lead-review-scores > div { border: 1px solid var(--line); background: var(--subtle); padding: 6px 10px; border-radius: 8px; }
+.lead-review-scores dt, .lead-review-card small { color: var(--muted); font-size: .82rem; }
+.lead-review-scores dd { font-weight: 700; margin: 0; }
+.lead-review-detail > summary { cursor: pointer; font-weight: 650; }
+.lead-review-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: 16px; margin-block: 12px; }
+.lead-review-detail-grid > div { display: grid; align-content: start; gap: 16px; min-width: 0; }
+.lead-review-block { align-content: start; }
+.lead-contact, .lead-evidence-list > li { border: 1px solid var(--line); padding: 10px; border-radius: 8px; }
+.lead-evidence-list { display: grid; gap: 6px; padding: 0; margin: 0; list-style: none; }
+.lead-contact a, .lead-contact blockquote, .lead-review-block a { overflow-wrap: anywhere; }
+.lead-contact blockquote { margin: 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--line); }
+.lead-clearance textarea { width: 100%; }
+.lead-clearance button { justify-self: start; }
 .live-pipeline-panel { padding: clamp(14px, 2vw, 20px); }
 .live-pipeline-panel > :is(.panel-heading, .panel-message), .live-pipeline-panel .company-fields,
 .company-fields.worker-schedule-fields { padding: 0; }
