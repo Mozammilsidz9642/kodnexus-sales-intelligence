@@ -5,6 +5,7 @@ import { StaleLease, type Rpc } from './live-discovery.js';
 import { collectResearchEvidence } from './web-researcher.js';
 import { companiesHouseIndustryCodes, DiscoveryError, fetchCompaniesHouseOfficers, retryAfterSeconds } from './companies-house.js';
 import { discoverOfficialWebsite } from './website-discovery.js';
+import { checkWebsiteMailDomain } from './contact-mx.js';
 
 const claimSchema = z.object({
   jobId: z.uuid(), leaseToken: z.uuid(), companyName: z.string(), registry: z.array(z.record(z.string(), z.unknown())).max(3),
@@ -18,9 +19,10 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
   rpc: Rpc; collect?: typeof collectResearchEvidence; complete?: typeof completeResearch;
   registryKey?: string; officers?: typeof fetchCompaniesHouseOfficers;
   websiteDiscovery?: { apiKey?: string; fetcher?: typeof fetch };
+  checkMail?: typeof checkWebsiteMailDomain;
 }) {
   const { rpc, collect = collectResearchEvidence, complete = completeResearch, registryKey,
-    officers: fetchOfficers = fetchCompaniesHouseOfficers } = dependencies;
+    officers: fetchOfficers = fetchCompaniesHouseOfficers, checkMail = checkWebsiteMailDomain } = dependencies;
   if (!Number.isInteger(limit) || limit < 1 || limit > 10 || !providers.length) throw new Error('Invalid research batch configuration');
   const summary = { claimed: 0, completed: 0, failed: 0, deferred: 0, workspacePaused: false };
 
@@ -81,11 +83,12 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
         ...dependencies.websiteDiscovery, rpc, collect,
       }) : undefined;
       const evidence = discovered ?? await collect(subject);
-      if (!evidence.sources.length) {
+      const domainMail = await checkMail(evidence.verifiedWebsite);
+      const prompt = buildResearchPrompt({ offering: subject.offering, icp: subject.icp }, evidence, domainMail);
+      if (!prompt.sources.length) {
         await release({ reason: 'no_evidence', at: null });
         continue;
       }
-      const prompt = buildResearchPrompt({ offering: subject.offering, icp: subject.icp }, evidence);
       const failures: Retry[] = [];
       let saved = false;
 
@@ -108,7 +111,7 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
 
         let output: Awaited<ReturnType<typeof completeResearch>>;
         try {
-          output = await complete(config, prompt, evidence);
+          output = await complete(config, prompt);
         } catch (error) {
           if (!(error instanceof ResearchProviderError)) throw error;
           if (error.reason === 'rate_limited') {
@@ -127,8 +130,9 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
         });
         const industryMatch = codes.length && sic.length ? sic.some((code) => codes.includes(code)) : undefined;
         const result = await rpc('persist_research_result', { ...lease, provider_key: config.provider, model_name: output.model,
-          result: output.result, evidence: { coverage: evidence.coverage, sources: evidence.sources,
-            citedIds: output.result.evidenceIds, ...(officerEvidence ? { registry: [officerEvidence] } : {}), workflow: {
+          result: output.result, evidence: { coverage: prompt.coverage, sources: prompt.sources, domainMail,
+            grounding: output.result.grounding, citedIds: output.result.evidenceIds,
+            ...(officerEvidence ? { registry: [officerEvidence] } : {}), workflow: {
               website: evidence.verifiedWebsite, contacts: evidence.contacts ?? [], industryMatch,
             } } });
         if (result.state === 'completed') summary.completed++;
