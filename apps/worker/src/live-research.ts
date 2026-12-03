@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import { buildResearchPrompt, completeResearch, ResearchProviderError, type ProviderConfig } from './ai-research-provider.js';
 import { StaleLease, type Rpc } from './live-discovery.js';
 import { collectResearchEvidence } from './web-researcher.js';
+import { companiesHouseIndustryCodes, DiscoveryError, fetchCompaniesHouseOfficers } from './companies-house.js';
 
 const claimSchema = z.object({
   jobId: z.uuid(), leaseToken: z.uuid(), companyName: z.string(), registry: z.array(z.record(z.string(), z.unknown())).max(3),
@@ -13,6 +15,7 @@ const after = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOSt
 
 export async function runLiveResearch(workspaceId: string, limit: number, providers: readonly ProviderConfig[], dependencies: {
   rpc: Rpc; collect?: typeof collectResearchEvidence; complete?: typeof completeResearch;
+  registryKey?: string; officers?: typeof fetchCompaniesHouseOfficers;
 }) {
   const { rpc, collect = collectResearchEvidence, complete = completeResearch } = dependencies;
   if (!Number.isInteger(limit) || limit < 1 || limit > 10 || !providers.length) throw new Error('Invalid research batch configuration');
@@ -41,6 +44,24 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
     }
 
     try {
+      const registry = subject.registry[0];
+      const metadata = registry?.metadata_json as Record<string, unknown> | undefined;
+      if (dependencies.registryKey && registry && typeof registry.external_id === 'string' &&
+        /^[A-Z0-9]{1,16}$/.test(registry.external_id) && (subject.websiteUrl || subject.normalizedDomain || metadata?.websiteUrl)) {
+        const credential_hash = createHash('sha256').update(dependencies.registryKey).digest('hex');
+        const reservation = await rpc('reserve_research_registry_request', { ...lease, credential_hash });
+        if (reservation.state === 'reserved') {
+          try {
+            const officers = await (dependencies.officers ?? fetchCompaniesHouseOfficers)(dependencies.registryKey, registry.external_id);
+            registry.metadata_json = { ...metadata, officers };
+          } catch (error) {
+            if (error instanceof DiscoveryError && error.reason === 'provider_rate_limited') {
+              await rpc('reserve_research_registry_request', { ...lease, credential_hash, backoff_seconds: error.retrySeconds });
+            }
+            // Registry officers are supplemental research evidence.
+          }
+        }
+      }
       const evidence = await collect(subject);
       if (!evidence.sources.length) {
         await release({ reason: 'no_evidence', at: null });
@@ -79,8 +100,19 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
           failures.push({ reason: error.reason, at: error.retryAt });
           continue;
         }
+        const filters = subject.icp.filters as { industries?: unknown } | undefined;
+        const codes = Array.isArray(filters?.industries) ? filters.industries.flatMap((term: unknown) =>
+          typeof term === 'string' ? companiesHouseIndustryCodes(term) ?? [] : []) : [];
+        const sic = subject.registry.flatMap((record) => {
+          const metadata = record.metadata_json as { sicCodes?: unknown } | undefined;
+          return Array.isArray(metadata?.sicCodes) ? metadata.sicCodes : [];
+        });
+        const industryMatch = codes.length && sic.length ? sic.some((code) => codes.includes(code)) : undefined;
         const result = await rpc('persist_research_result', { ...lease, provider_key: config.provider, model_name: output.model,
-          result: output.result, evidence: { ...evidence, citedIds: output.result.evidenceIds } });
+          result: output.result, evidence: { coverage: evidence.coverage, sources: evidence.sources,
+            citedIds: output.result.evidenceIds, workflow: {
+              website: evidence.verifiedWebsite, contacts: evidence.contacts ?? [], industryMatch,
+            } } });
         if (result.state === 'completed') summary.completed++;
         else if (result.reason === 'kill_switch' || result.reason === 'lead_unavailable') {
           await release({ reason: result.reason, at: result.reason === 'kill_switch' ? after(300) : null });

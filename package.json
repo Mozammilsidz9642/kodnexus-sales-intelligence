@@ -12,6 +12,7 @@
     "npm": ">=10.0.0"
   },
   "scripts": {
+    "start:worker": "npm --workspace=@kodnexus/worker run run:scheduler --",
     "status": "echo \"Kodnexus Sales Intelligence monorepo initialized (Phase 0)\"",
     "test:db": "node supabase/tests/database.test.mjs",
     "check:structure": "node -e \"const { statSync } = require('node:fs'); const directories = ['apps/web', 'apps/api', 'apps/worker', 'packages/shared', 'supabase/migrations', 'supabase/tests', 'docs']; const files = ['package.json', 'tsconfig.base.json']; const invalid = [...directories.filter((path) => !statSync(path, { throwIfNoEntry: false })?.isDirectory()), ...files.filter((path) => !statSync(path, { throwIfNoEntry: false })?.isFile())]; if (invalid.length) { console.error('Missing or wrong entry type: ' + invalid.join(', ')); process.exitCode = 1; } else { console.log('Repository structure verified.'); }\""

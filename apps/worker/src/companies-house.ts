@@ -42,6 +42,11 @@ function list(value: unknown): string[] {
   return value;
 }
 
+export function companiesHouseIndustryCodes(term: string): readonly string[] | undefined {
+  const normalized = term.trim().toLowerCase();
+  return /^[0-9]{5}$/.test(normalized) ? [normalized] : Object.hasOwn(sicBySector, normalized) ? sicBySector[normalized] : undefined;
+}
+
 export function companiesHouseSicCodes(snapshot: Record<string, unknown>): string[] {
   const countries = list(snapshot.countries).map(discoveryCountryName);
   if (!countries.includes('United Kingdom') || countries.includes('India') || !Array.isArray(snapshot.usableSources)) {
@@ -59,9 +64,7 @@ export function companiesHouseSicCodes(snapshot: Record<string, unknown>): strin
 
   const groups = [list(snapshot.industries), list(snapshot.subIndustries), list(snapshot.keywords)].filter((group) => group.length);
   const choices = groups.map((group) => new Set(group.flatMap((term) => {
-    const normalized = term.trim().toLowerCase();
-    const codes = /^[0-9]{5}$/.test(normalized) ? [normalized]
-      : Object.hasOwn(sicBySector, normalized) ? sicBySector[normalized] : undefined;
+    const codes = companiesHouseIndustryCodes(term);
     if (!codes) throw new DiscoveryError('unsupported_icp');
     return codes;
   })));
@@ -105,6 +108,27 @@ async function readPage(response: Response): Promise<unknown> {
 
 function text(value: unknown): string | null {
   return typeof value === 'string' ? value.trim() || null : null;
+}
+
+export async function fetchCompaniesHouseOfficers(apiKey: string, companyNumber: string, fetcher = fetch) {
+  if (!apiKey.trim() || !/^[A-Z0-9]{1,16}$/.test(companyNumber)) throw new DiscoveryError('worker_error');
+  const url = new URL(`/company/${companyNumber}/officers?items_per_page=25`, searchEndpoint);
+  const response = await fetcher(url, { headers: { Accept: 'application/json',
+    Authorization: `Basic ${Buffer.from(`${apiKey}:`).toString('base64')}` },
+  signal: AbortSignal.timeout(10_000), redirect: 'error' });
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    if (response.status === 429) throw new DiscoveryError('provider_rate_limited', retryAfterSeconds(response.headers.get('Retry-After')));
+    return [];
+  }
+  const data = object(await readPage(response));
+  if (!Array.isArray(data.items) || data.items.length > 25) throw new DiscoveryError('invalid_provider_response');
+  return data.items.flatMap((value: unknown) => {
+    const officer = object(value);
+    const name = text(officer.name);
+    return name && name.length <= 120 && officer.officer_role === 'director' && !officer.resigned_on
+      ? [{ name, officer_role: 'director' }] : [];
+  });
 }
 
 export async function fetchCompaniesHousePage(apiKey: string, offset: number, sicCodes: readonly string[], fetcher = fetch) {

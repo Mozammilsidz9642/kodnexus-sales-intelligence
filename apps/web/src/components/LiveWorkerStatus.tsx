@@ -1,5 +1,5 @@
 import { canManageTeam, type WorkerKind } from '@kodnexus/shared';
-import type { FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import type { WorkspaceSession } from './AuthWorkspaceGate.js';
 import { useLiveData } from './live-workspace-data.js';
 
@@ -7,7 +7,9 @@ type Schedule = {
   worker_kind: WorkerKind; enabled: boolean; interval_seconds: number; next_run_at: string;
   last_started_at: string | null; last_finished_at: string | null; last_outcome: string | null;
   last_failure_at: string | null; last_failure_code: string | null; lease_until: string | null; consecutive_failures: number;
+  scheduler_seen_at?: string | null;
 };
+const pollHeartbeat = () => true;
 const titles: Record<WorkerKind, string> = {
   discovery: 'Lead discovery', research: 'AI research', draft: 'Email drafting', delivery: 'Delivery recovery',
 };
@@ -33,9 +35,18 @@ const outcomes: Record<string, { label: string; tone: string }> = {
 };
 
 export function LiveWorkerStatus({ session }: { session: WorkspaceSession }) {
-  const { data, error, busy, reload, save } = useLiveData<{ schedules: Schedule[] }>(session, 'worker-schedules');
+  const { data, error, busy, reload, save } = useLiveData<{ schedules: Schedule[] }>(
+    session, 'worker-schedules', pollHeartbeat, 30_000, Infinity,
+  );
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 10_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const manager = canManageTeam(session.actorRole);
   const schedules = data && [...data.schedules].sort((a, b) => workerOrder.indexOf(a.worker_kind) - workerOrder.indexOf(b.worker_kind));
+  const lastSeen = schedules?.find((worker) => worker.worker_kind === 'discovery')?.scheduler_seen_at;
+  const online = Boolean(lastSeen && Date.parse(lastSeen) > now - 90_000);
   function saveSchedule(event: FormEvent<HTMLFormElement>, worker: Schedule) {
     event.preventDefault();
     if (!manager || busy) return;
@@ -52,6 +63,8 @@ export function LiveWorkerStatus({ session }: { session: WorkspaceSession }) {
       <p>Automatic live email sending is disabled.</p>
       <button type="button" className="button button-quiet" onClick={reload} disabled={busy}>Refresh worker status</button>
     </div>
+    {data && <p>Local scheduler <strong>{online ? 'Online' : 'Offline'}</strong> · Last seen {date(lastSeen ?? null)}.
+      {' '}Queued work can resume when the scheduler is online.</p>}
     {!manager && <p className="access-notice">Only Founders and Admins can change worker schedules.</p>}
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading worker schedules…</p>}

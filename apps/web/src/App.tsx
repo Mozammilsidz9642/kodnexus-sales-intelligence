@@ -13,6 +13,7 @@ import { initialWorkspace, workspaceReducer } from './workspace.js';
 import { AuthWorkspaceGate, type WorkspaceSession } from './components/AuthWorkspaceGate.js';
 import { getBrowserSupabaseClient, isWebSupabaseConfigured } from './lib/supabase.js';
 import { LiveWorkspaceView } from './components/LiveWorkspaceView.js';
+import type { ReviewQueue } from './components/pipeline/review-queues.js';
 
 const themeKey = 'kodnexus_web_theme';
 
@@ -50,11 +51,16 @@ function LiveWorkspace({ session, name, signOut, theme, toggleTheme }: {
 } & ThemeProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [view, setView] = useState<View>('Overview');
+  const [reviewQueue, setReviewQueue] = useState<ReviewQueue>();
+  function navigate(next: View) {
+    setReviewQueue(undefined);
+    setView(next);
+  }
 
   return (
     <WorkspaceShell
       view={view}
-      onViewChange={setView}
+      onViewChange={navigate}
       role={session.actorRole}
       live={{ session, workspaceName: name, signOut }}
       collapsed={collapsed}
@@ -62,7 +68,11 @@ function LiveWorkspace({ session, name, signOut, theme, toggleTheme }: {
       theme={theme}
       onThemeChange={toggleTheme}
     >
-      <LiveWorkspaceView key={view} view={view} session={session} workspaceName={name} onNavigate={setView} />
+      <LiveWorkspaceView key={`${view}:${reviewQueue ?? ''}`} view={view} session={session} workspaceName={name}
+        reviewQueue={reviewQueue} onNavigate={navigate} onReview={(queue) => {
+          setReviewQueue(queue);
+          setView(queue === 'Drafts Awaiting Stage B' ? 'Email Review' : 'Lead Review');
+        }} />
     </WorkspaceShell>
   );
 }

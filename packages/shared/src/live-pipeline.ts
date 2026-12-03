@@ -36,6 +36,13 @@ export const liveLeadUpdateSchema = z.strictObject({
 });
 export const liveNoteSchema = z.strictObject({ leadId: z.uuid(), body: z.string().trim().min(1) });
 export const liveDraftSchema = emailSnapshotSchema.extend({ leadId: z.uuid(), contactId: z.uuid().nullable().default(null) });
+
+export const workflowReviewSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.enum(['approve_lead', 'reject_lead']), items: z.array(z.object({ id: z.uuid() })).min(1).max(25) }),
+  z.object({ action: z.enum(['approve_and_queue', 'reject_draft', 'regenerate_draft']), items: z.array(
+    z.object({ id: z.uuid(), snapshotHash: z.string().regex(/^[0-9a-f]{64}$/) }),
+  ).min(1).max(25) }),
+]);
 export const draftGenerationSchema = z.strictObject({ contactId: z.uuid(), senderEmail: z.email().max(254) });
 export const OUTREACH_INBOUND_KINDS = ['reply', 'interested', 'hard_bounce', 'complaint', 'unsubscribe'] as const;
 export const manualInboundSchema = z.strictObject({

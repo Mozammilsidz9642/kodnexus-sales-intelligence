@@ -55,7 +55,7 @@ export function createOutreachRoutes(resolveActor?: ResolveActor) {
     draftJobs: { table: 'outreach_draft_jobs', newestBy: 'updated_at', columns: 'id,lead_id,contact_id,status,error_code,next_attempt_at' },
     deliveries: { table: 'outbound_deliveries', newestBy: 'updated_at', columns: 'id,lead_id,draft_id,provider,provider_message_id,delivery_status,attempt_count,sent_at,error_message' },
     inboundEvents: { table: 'outreach_inbound_events', newestBy: 'received_at', columns: 'id,delivery_id,source,kind,received_at' },
-    replies: { table: 'email_replies', newestBy: 'received_at', columns: 'id,lead_id,outreach_id,classification,body_excerpt,received_at' },
+    replies: { table: 'email_replies', newestBy: 'received_at', columns: 'id,lead_id,outreach_id,classification,body_excerpt,handled,received_at' },
     suppressions: { table: 'suppression_entries', newestBy: 'created_at', columns: 'id,email_or_domain,reason,source' },
     tasks: { table: tasks.table, newestBy: 'created_at', columns: 'id,lead_id,title,due_date,status,assigned_to_member_id' },
     meetings: { table: meetings.table, newestBy: 'created_at', columns: 'id,lead_id,title,scheduled_at,timezone,meeting_url,status,notes,assigned_to_member_id' },
@@ -100,14 +100,15 @@ export function createOutreachRoutes(resolveActor?: ResolveActor) {
     const input = recipientReviewSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!input.success) return c.json(invalidPipelinePayload, 400);
     const { contactId, subscriber, legalBasis, evidence } = input.data;
-    const { data, error } = await c.var.liveClient!.rpc('review_outreach_recipient', {
+    const sender = process.env.OUTREACH_FROM_EMAIL?.trim();
+    const { data, error } = await c.var.liveClient!.rpc(sender ? 'review_workflow_recipient' : 'review_outreach_recipient', {
       scope_id: c.var.roleContext.workspaceId!, target_contact_id: contactId,
-      subscriber, legal_basis: legalBasis, review_evidence: evidence,
+      subscriber, legal_basis: legalBasis, review_evidence: evidence, ...(sender ? { sender } : {}),
     });
     if (error?.code === '23514') return c.json({ error: { code: 'RECIPIENT_REVIEW_CONFLICT',
       message: 'Record the recipient’s email and provenance and review the subscriber type and lawful basis.' } }, 409);
     if (error || !data) return databaseFailure(c, error);
-    return c.json({ data: { id: data } }, 201);
+    return c.json({ data: sender ? data : { id: data } }, 201);
   });
   routes.post('/outreach/draft-jobs', withRole, requireLiveWorkspace, sales, async (c) => {
     const input = draftGenerationSchema.safeParse(await c.req.json().catch(() => undefined));

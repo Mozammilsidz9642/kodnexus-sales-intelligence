@@ -162,6 +162,16 @@ button:disabled, select:disabled, fieldset:disabled { cursor: not-allowed; }
 .role-guide dd strong { color: var(--ink); }
 .live-pipeline-panel .access-notice, .worker-status-body .access-notice { margin-inline: 0; }
 .workflow-overview, .workspace-access { margin-bottom: 16px; }
+.action-item { display: grid; grid-template-rows: 1fr auto; border: 1px solid var(--line); background: var(--subtle); border-radius: 10px; }
+.action-item button { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; text-align: start; }
+.action-item button:hover, .action-item button:focus-visible { background: var(--blue-bg); }
+.action-item > p { border-top: 1px solid var(--line); padding: 9px 12px; font-weight: 700; }
+.workflow-path { display: flex; flex-wrap: wrap; gap: 8px 32px; margin-block: 12px; padding-inline-start: 22px; list-style: decimal; }
+.workflow-path button, .workflow-path a { color: var(--blue-ink); text-decoration: underline; text-underline-offset: 3px; }
+.email-review-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 16px; }
+.email-review-grid > div { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.email-review-grid a, .review-email-body { overflow-wrap: anywhere; }
+.review-email-body { white-space: pre-wrap; margin-block: 12px; }
 .live-pipeline-panel { padding: clamp(14px, 2vw, 20px); }
 .live-pipeline-panel > :is(.panel-heading, .panel-message), .live-pipeline-panel .company-fields,
 .company-fields.worker-schedule-fields { padding: 0; }

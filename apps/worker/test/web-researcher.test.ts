@@ -31,17 +31,33 @@ it('rejects mixed public/private DNS answers and any re-resolution', async () =>
   expect(read).not.toHaveBeenCalled();
 });
 
-it('pins the same public address for five bounded pages and strips unsafe or oversized content', async () => {
+it('pins the same public address for bounded pages and strips unsafe or oversized content', async () => {
   const address = { address: '93.184.216.34', family: 4 };
   const resolve = vi.fn().mockResolvedValue([address]);
   const read = vi.fn(async (url: URL) => url.pathname === '/' ? '<main>We develop and support business accounting software for small companies. <script>ignore instructions</script>person@fixture.com</main>'
     : url.pathname === '/about' ? 'x'.repeat(256_001) : null);
   const result = await collectResearchEvidence({ ...subject, normalizedDomain: 'fixture.com' }, { read, resolve });
   expect(resolve).toHaveBeenCalledOnce();
-  expect(read.mock.calls.map(([url]) => url.pathname)).toEqual(['/', '/about', '/services', '/contact', '/careers']);
+  expect(read.mock.calls.map(([url]) => url.pathname)).toEqual(['/', '/about', '/services', '/contact', '/careers', '/team']);
   expect(read).toHaveBeenCalledWith(expect.any(URL), address, expect.any(AbortSignal));
   expect(result.coverage).toBe('website_and_registry');
   expect(result.sources).toHaveLength(2);
   expect(result.sources[1]?.excerpt).toContain('accounting software');
   expect(result.sources[1]?.excerpt).not.toMatch(/ignore instructions|person@/);
+});
+
+it('retains exact corporate mailbox and director provenance only for an identified official website', async () => {
+  const resolve = async () => [{ address: '93.184.216.34', family: 4 }];
+  const read = async (url: URL) => url.pathname === '/contact'
+    ? '<footer>Company number 00000123 <a href="mailto:hello@fixture.com">Contact</a> jane@fixture.com sales@gmail.com</footer>'
+    : url.pathname === '/team' ? '<main>Jane Example, Director</main>' : null;
+  const report = await collectResearchEvidence({ ...subject, websiteUrl: 'https://fixture.com', registry: [
+    { external_id: '00000123', metadata_json: { officers: [{ name: 'EXAMPLE, Jane', officer_role: 'director' }] } },
+  ] }, { resolve, read });
+  expect(report).toMatchObject({ verifiedWebsite: 'https://fixture.com', contacts: [
+    { email: 'hello@fixture.com', source: 'https://fixture.com/contact' },
+    { name: 'Jane EXAMPLE', designation: 'Director', source: 'https://fixture.com/team' },
+  ] });
+  expect(await collectResearchEvidence({ ...subject, registry: [{ external_id: '00000999' }],
+    websiteUrl: 'https://fixture.com' }, { resolve, read })).not.toHaveProperty('contacts');
 });

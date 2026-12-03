@@ -45,7 +45,7 @@ export function createFoundationRoutes({ resolveActor, resolveMemberRoleState }:
 
   routes.get('/worker-schedules', withRole, requireLiveWorkspace, async (c) => {
     const { data, error } = await c.var.liveClient!.from('worker_schedules')
-      .select('worker_kind,interval_seconds,enabled,next_run_at,last_started_at,last_finished_at,last_outcome,last_failure_at,last_failure_code,consecutive_failures,lease_until')
+      .select('worker_kind,interval_seconds,enabled,next_run_at,last_started_at,last_finished_at,last_outcome,last_failure_at,last_failure_code,consecutive_failures,lease_until,scheduler_seen_at')
       .eq('workspace_id', c.var.roleContext.workspaceId!).order('worker_kind');
     if (error || !data) return databaseFailure(c, error);
     return c.json({ data: { schedules: data, automaticDelivery: false } });

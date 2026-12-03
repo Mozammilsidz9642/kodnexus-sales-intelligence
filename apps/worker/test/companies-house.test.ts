@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { companiesHouseSicCodes, fetchCompaniesHousePage, retryAfterSeconds } from '../src/companies-house.js';
+import { companiesHouseSicCodes, fetchCompaniesHouseOfficers, fetchCompaniesHousePage, retryAfterSeconds } from '../src/companies-house.js';
 
 const snapshot = {
   countries: ['United Kingdom', 'France'],
@@ -43,6 +43,21 @@ describe('Companies House UK discovery', () => {
       .mockResolvedValueOnce(Response.json({ hits: '50', items: Array.from({ length: 25 }, () => company) }));
     await expect(fetchCompaniesHousePage('fixture', 0, [], request)).resolves.toEqual({ scanned: 0, candidates: [], exhausted: true });
     await expect(fetchCompaniesHousePage('fixture', 25, [], request)).resolves.toMatchObject({ scanned: 25, exhausted: true });
+  });
+
+  it('reads a bounded officers page and retains only active director names', async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ items: [
+      { name: 'EXAMPLE, Jane', officer_role: 'director', address: { address_line_1: 'Excluded data' } },
+      { name: 'FORMER, Pat', officer_role: 'director', resigned_on: '2020-01-01' },
+      { name: 'SECRETARY, Sam', officer_role: 'secretary' },
+    ] }));
+    await expect(fetchCompaniesHouseOfficers('fixture', '00000123', request)).resolves.toEqual([
+      { name: 'EXAMPLE, Jane', officer_role: 'director' },
+    ]);
+    expect(String(request.mock.calls[0]?.[0]))
+      .toBe('https://api.company-information.service.gov.uk/company/00000123/officers?items_per_page=25');
+    await expect(fetchCompaniesHouseOfficers('fixture', '../other', request)).rejects.toThrow('worker_error');
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it('handles rate-limit, transient, malformed, and oversized responses', async () => {

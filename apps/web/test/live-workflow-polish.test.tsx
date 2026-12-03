@@ -33,12 +33,13 @@ const fixtures: Record<string, object> = {
 const request = vi.fn();
 const confirm = vi.fn();
 const navigate = vi.fn();
+const openReview = vi.fn();
 let container: HTMLDivElement;
 let root: Root;
 
 async function render(view: View, actorRole = founder.actorRole) {
   await act(async () => root.render(<LiveWorkspaceView key={view} view={view} session={{ ...founder, actorRole }}
-    workspaceName="Workspace Fixture" onNavigate={navigate} />));
+    workspaceName="Workspace Fixture" onNavigate={navigate} onReview={openReview} />));
 }
 
 function button(label: string) {
@@ -70,6 +71,30 @@ it('shows API-derived workflow counts and worker badge tones, and opens the sele
     .toEqual(['success', 'neutral', 'warning', 'danger']);
   steps[2]!.querySelector('button')!.click();
   expect(navigate).toHaveBeenCalledWith('Research');
+});
+
+it('opens the filtered review queue from the Action Center', async () => {
+  await render('Overview');
+  expect(container.textContent).toContain('Local scheduler Offline');
+  act(() => button('Drafts Awaiting Stage B').click());
+  expect(openReview).toHaveBeenCalledWith('Drafts Awaiting Stage B');
+});
+
+it('submits Stage B with the reviewed hash and hides the editor for Viewers', async () => {
+  confirm.mockReturnValue(true);
+  request.mockImplementation(async (path: string) => {
+    if (path.endsWith('/workflow-review')) return Response.json({ data: [{ id: draft.id, ok: true }] });
+    return Response.json({ data: fixtures[path.split('/')[3]!] ?? {} });
+  });
+  await render('Email Review');
+  expect(container.textContent).toContain(draft.recipient_email);
+  await act(async () => button('Approve Stage B & Queue').click());
+  expect(request).toHaveBeenCalledWith('/api/v1/crm/workflow-review', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ action: 'approve_and_queue', items: [{ id: draft.id, snapshotHash: draft.content_hash }] }),
+  }));
+  await render('Email Review', 'Viewer');
+  expect(button('Approve Stage B & Queue')).toBeUndefined();
+  expect(container.querySelector('textarea[name="body"]')).toBeNull();
 });
 
 it('explains restricted live controls for a Researcher', async () => {

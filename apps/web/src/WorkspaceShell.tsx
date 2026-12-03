@@ -31,7 +31,8 @@ const views = [
 ] as const;
 
 const liveViews = [
-  views[0], views[1], views[2], { name: 'Research', icon: FileSearch },
+  views[0], views[1], { name: 'Lead Review', icon: ClipboardCheck }, { name: 'Email Review', icon: MailCheck },
+  views[2], { name: 'Research', icon: FileSearch },
   { name: 'CRM', icon: ClipboardCheck }, views[5], { name: 'Team & Audit', icon: UsersRound },
 ] as const;
 

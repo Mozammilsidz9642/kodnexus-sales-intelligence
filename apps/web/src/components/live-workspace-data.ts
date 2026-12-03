@@ -4,7 +4,7 @@ import type { WorkspaceSession } from './AuthWorkspaceGate.js';
 type Resource = 'foundation' | 'company-intelligence' | 'discovery' | 'research' | 'crm' | 'outreach' | 'worker-schedules';
 export const workspaceAccessLostEvent = 'kodnexus:workspace-access-lost';
 
-async function requestWorkspace<T>(session: Pick<WorkspaceSession, 'accessToken' | 'workspaceId'>, path: string, init: RequestInit = {}): Promise<T> {
+export async function requestWorkspace<T>(session: Pick<WorkspaceSession, 'accessToken' | 'workspaceId'>, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api/v1/${path}`, {
     cache: 'no-store',
     ...init,
@@ -19,7 +19,8 @@ async function requestWorkspace<T>(session: Pick<WorkspaceSession, 'accessToken'
   return payload.data as T;
 }
 
-export function useLiveData<T>(session: WorkspaceSession, resource: Resource, pollWhile?: (data: T) => boolean) {
+export function useLiveData<T>(session: WorkspaceSession, resource: Resource, pollWhile?: (data: T) => boolean,
+  pollInterval = 4_000, maxPolls = 30) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -42,13 +43,13 @@ export function useLiveData<T>(session: WorkspaceSession, resource: Resource, po
   }, [workspaceId, accessToken, actorId, actorRole, resource, revision]);
 
   useEffect(() => {
-    if (data === undefined || !pollWhile?.(data) || busy || polls.current >= 30) return;
+    if (data === undefined || !pollWhile?.(data) || busy || polls.current >= maxPolls) return;
     const timer = window.setTimeout(() => {
       polls.current++;
       setRevision((value) => value + 1);
-    }, 4_000);
+    }, pollInterval);
     return () => window.clearTimeout(timer);
-  }, [data, busy, pollWhile]);
+  }, [data, busy, pollWhile, pollInterval, maxPolls]);
 
   async function save(method: string, path: string, body?: unknown, onSaved?: (result: unknown) => void) {
     if (writing.current) return false;

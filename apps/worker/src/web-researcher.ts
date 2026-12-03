@@ -15,14 +15,20 @@ for (const [network, prefix] of [['2001::', 23], ['2001:db8::', 32], ['2002::', 
 }
 const globalV6 = new BlockList();
 globalV6.addSubnet('2000::', 3, 'ipv6');
-const paths = ['/', '/about', '/services', '/contact', '/careers'];
+const paths = ['/', '/about', '/services', '/contact', '/careers', '/team'];
 const maxPageBytes = 256_000;
 
 type Address = { address: string; family: number };
 type Resolve = (hostname: string) => Promise<Address[]>;
 type ReadPage = (url: URL, address: Address, signal: AbortSignal) => Promise<string | null>;
 export type Evidence = { id: string; kind: 'registry' | 'website'; url: string; excerpt: string };
-export type EvidenceReport = { coverage: 'website_and_registry' | 'website_only' | 'registry_only' | 'none'; sources: Evidence[] };
+type PublicContact = { email?: string; name?: string; designation?: string; source: string };
+export type EvidenceReport = {
+  coverage: 'website_and_registry' | 'website_only' | 'registry_only' | 'none';
+  sources: Evidence[];
+  verifiedWebsite?: string;
+  contacts?: PublicContact[];
+};
 export type ResearchSubject = {
   companyName: string; websiteUrl?: string | null; normalizedDomain?: string | null;
   city?: string | null; region?: string | null; registry: Record<string, unknown>[];
@@ -121,12 +127,59 @@ function registryEvidence(subject: ResearchSubject): Evidence[] {
   });
 }
 
+const roleMailbox = /^(info|contact|hello|enquiries|inquiries|office|sales|business|partnerships|press|support|team)([.+-][a-z0-9]+)?$/i;
+
+function collectContacts(pages: { url: URL; html: string }[], subject: ResearchSubject): Pick<EvidenceReport, 'verifiedWebsite' | 'contacts'> {
+  const registry = subject.registry.find((record) => typeof record.external_id === 'string' && /^[A-Z0-9]{1,16}$/.test(record.external_id));
+  const origin = pages[0]?.url;
+  if (!registry || !origin || origin.protocol !== 'https:') return {};
+  const registration = new RegExp(`\\b(?:company|registration)\\s*(?:registration\\s*)?(?:number|no\\.?|#)\\s*:?\\s*${registry.external_id}\\b`, 'i');
+  const official = pages.some(({ html }) => {
+    const $ = load(html);
+    $('script, style, noscript, template, iframe, [hidden], [aria-hidden="true"]').remove();
+    return registration.test($('body').text().replace(/\s+/g, ' '));
+  });
+  if (!official) return {};
+
+  const domain = origin.hostname.replace(/^www\./, '');
+  const contacts = new Map<string, PublicContact>();
+  for (const { url, html } of pages) {
+    const $ = load(html);
+    $('script, style, noscript, template, iframe, [hidden], [aria-hidden="true"]').remove();
+    const visible = $('body').text();
+    const published = [...visible.matchAll(/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi)].map(([email]) => email);
+    const mailLinks = $('a[href^="mailto:" i]').toArray()
+      .map((link) => $(link).attr('href')?.slice(7).split('?')[0] ?? '');
+    for (const address of [...mailLinks, ...published]) {
+      const email = address.toLowerCase().trim();
+      const [local, host, extra] = email.split('@');
+      if (!local || !host || extra !== undefined || !roleMailbox.test(local) || host !== domain || contacts.has(email)) continue;
+      contacts.set(email, { email, source: url.href });
+    }
+    const metadata = registry.metadata_json as { officers?: unknown } | undefined;
+    if (Array.isArray(metadata?.officers)) {
+      for (const officer of metadata.officers.slice(0, 30)) {
+        if (!officer || typeof officer !== 'object' || officer.officer_role !== 'director' ||
+          officer.resigned_on || typeof officer.name !== 'string') continue;
+        const name = officer.name.replace(/^([^,]+),\s*(.+)$/, '$2 $1').replace(/\s+/g, ' ').trim();
+        if (name.length < 5 || name.length > 120 || !/^[\p{L}\p{M} .'’-]+$/u.test(name) ||
+          !visible.replace(/\s+/g, ' ').toLowerCase().includes(name.toLowerCase())) continue;
+        contacts.set(name.toLowerCase(), { name, designation: 'Director', source: url.href });
+      }
+    }
+  }
+  return { verifiedWebsite: origin.origin, contacts: [...contacts.values()].slice(0, 10) };
+}
+
 export async function collectResearchEvidence(subject: ResearchSubject, dependencies: {
   resolve?: Resolve; read?: ReadPage;
 } = {}): Promise<EvidenceReport> {
   const registry = registryEvidence(subject);
-  const website = subject.websiteUrl ?? (subject.normalizedDomain ? `https://${subject.normalizedDomain}` : null);
+  const registryWebsite = subject.registry.map(({ metadata_json }) =>
+    (metadata_json as { websiteUrl?: unknown } | undefined)?.websiteUrl).find((value) => typeof value === 'string');
+  const website = subject.websiteUrl ?? registryWebsite ?? (subject.normalizedDomain ? `https://${subject.normalizedDomain}` : null);
   const pages: Evidence[] = [];
+  const fetched: { url: URL; html: string }[] = [];
   if (website) {
     try {
       const origin = publicSite(website);
@@ -137,6 +190,7 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
           const url = new URL(path, origin);
           const html = await (dependencies.read ?? readPinnedPage)(url, address, signal);
           if (!html || Buffer.byteLength(html) > maxPageBytes) return null;
+          fetched[index] = { url, html };
           const $ = load(html);
           $('script, style, noscript, template, svg, iframe, form, nav, footer, [hidden], [aria-hidden="true"], a[href^="mailto:"], a[href^="tel:"]').remove();
           const body = $('main').first().length ? $('main').first() : $('body');
@@ -151,5 +205,5 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
     }
   }
   return { coverage: pages.length ? (registry.length ? 'website_and_registry' : 'website_only') :
-    (registry.length ? 'registry_only' : 'none'), sources: [...registry, ...pages] };
+    (registry.length ? 'registry_only' : 'none'), sources: [...registry, ...pages], ...collectContacts(fetched.filter(Boolean), subject) };
 }

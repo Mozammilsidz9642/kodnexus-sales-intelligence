@@ -52,7 +52,7 @@ export function createResearchRoutes(resolveActor?: ResolveActor) {
   routes.get('/research', withRole, requireLiveWorkspace, readPipeline({
     leads: leadRead,
     findings: { table: finding.table, newestBy: 'created_at', columns: 'id,lead_id,provider_used,business_summary,opportunity_score,service_fit_score,confidence_score,contact_quality_score,detected_gaps_json,recommended_service_id,evidence_json' },
-    research: { table: 'company_research', newestBy: 'updated_at', columns: 'id,lead_id,summary,pain_points,tech_stack_signals,buying_triggers,recommended_angle,target_personas,opportunity_score,confidence_score,provider,model,source_urls,raw_evidence_json,updated_at' },
+    research: { table: 'company_research', newestBy: 'updated_at', columns: 'id,lead_id,summary,pain_points,tech_stack_signals,buying_triggers,recommended_angle,target_personas,opportunity_score,service_fit_score,confidence_score,qualification_status,verified_website_url,provider,model,source_urls,raw_evidence_json,updated_at' },
     jobs: { table: 'research_jobs', newestBy: 'updated_at', columns: 'id,lead_id,status,attempt_count,next_attempt_at,error_code' },
     quotas: { table: quota.table, columns: 'id,provider,window_type,requests_used,requests_limit,tokens_used,tokens_limit,resets_at' },
     contacts: { table: contact.table, newestBy: 'created_at', columns: 'id,lead_id,full_name,designation,email,mx_valid,mailbox_confirmed,verification_status,source_ref' },

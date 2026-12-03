@@ -44,7 +44,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0015', async (t) => {
+test('Supabase database migrations 0001–0016', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -58,6 +58,7 @@ test('Supabase database migrations 0001–0015', async (t) => {
   await applySql(db, '../migrations/0013_email_delivery_and_suppression.sql');
   await applySql(db, '../migrations/0014_worker_scheduler.sql');
   await applySql(db, '../migrations/0015_team_invitation_otp.sql');
+  await applySql(db, '../migrations/0016_workflow_automation_upgrade.sql');
   const { rows: [workspaceA, workspaceB] } = await db.query('select * from fixture_ids order by label');
 
   await t.test('OTP acceptance binds a verified invite and a revoked token loses RLS access immediately', async () => {
@@ -815,5 +816,107 @@ test('Supabase database migrations 0001–0015', async (t) => {
     const { rows: [job] } = await db.query("select trigger_type, config_snapshot_json from public.discovery_jobs where workspace_id = $1 and campaign_id = $2", [scope, campaign.id]);
     assert.equal(job.trigger_type, 'scheduled');
     assert.deepEqual(job.config_snapshot_json.countries, ['United Kingdom']);
+  });
+
+  await t.test('workflow review queues only cleared Stage A leads and rolls back Stage B when dispatch is blocked', async () => {
+    const scope = workspaceA.workspace_id;
+    const founder = workspaceA.user_id;
+    const sender = 'sender@workflow.example.test';
+    function scoped(sql, args, actor = founder) {
+      return asAuthenticated(db, actor, (tx) => tx.query(sql, args));
+    }
+    async function review(action, items, actor = founder) {
+      return (await scoped('select public.review_workflow_items($1,$2,$3,$4) as result',
+        [scope, action, JSON.stringify(items), sender], actor)).rows[0].result;
+    }
+    const makeLead = async (name) => {
+      const { rows: [lead] } = await db.query(`insert into public.leads (workspace_id,campaign_id,company_name,country)
+        values ($1,$2,$3,'United Kingdom') returning id`, [scope, workspaceA.campaign_id, name]);
+      await db.query(`insert into public.company_research (workspace_id,lead_id,summary,pain_points,tech_stack_signals,
+        buying_triggers,recommended_angle,target_personas,opportunity_score,confidence_score,provider,model,source_urls,raw_evidence_json,
+        service_fit_score,qualification_status)
+        values ($1,$2,'Registry evidence','{}','{}','{}','Ask about fit','{}',85,80,'gemini','fixture',array[$3],$4,80,'qualified')`,
+      [scope, lead.id, 'https://workflow.example.test/about', { sources: [{ id: 'source', url: 'https://workflow.example.test/about' }] }]);
+      return lead;
+    };
+    const cleared = await makeLead('Cleared workflow fixture');
+    const pending = await makeLead('Pending workflow fixture');
+    const rejected = await makeLead('Rejected workflow fixture');
+    const { rows: [contact] } = await db.query(`insert into public.lead_contacts (workspace_id,lead_id,email,source_ref)
+      values ($1,$2,'office@workflow.example.test','https://workflow.example.test/contact') returning id`, [scope, cleared.id]);
+    await scoped("select public.review_outreach_recipient($1,$2,'corporate','legitimate_interests','Evidence fixture')", [scope, contact.id]);
+    await assert.rejects(review('approve_lead', [cleared], workspaceB.user_id), { code: '42501' });
+    assert.equal((await review('reject_lead', [rejected]))[0].ok, true);
+    const decisions = await review('approve_lead', [cleared, pending, { id: workspaceB.lead_id }]);
+    assert.equal(decisions[0].detail.draftQueued, true);
+    assert.equal(decisions[1].detail.draftQueued, false);
+    assert.equal(decisions[2].ok, false);
+    const { rows: [draft] } = await scoped(`insert into public.email_drafts_and_queue
+      (workspace_id,lead_id,contact_id,sender_email,recipient_email,subject,body)
+      values ($1,$2,$3,$4,'office@workflow.example.test','Workflow fixture','Message fixture') returning id,content_hash`,
+    [scope, cleared.id, contact.id, sender]);
+    const snapshot = { id: draft.id, snapshotHash: draft.content_hash };
+    assert.equal((await review('approve_and_queue', [{ ...snapshot, snapshotHash: 'a'.repeat(64) }]))[0].ok, false);
+    await db.query('update public.workspaces set daily_send_cap = 0 where id = $1', [scope]);
+    assert.equal((await review('approve_and_queue', [snapshot]))[0].ok, false);
+    assert.equal((await db.query("select id from public.approval_records where draft_id = $1 and decision = 'approved'", [draft.id])).rows.length, 0);
+    assert.equal((await review('reject_draft', [snapshot]))[0].ok, true);
+    await assert.rejects(scoped("select public.record_pipeline_approval($1,$2,'email_approval',$3,$4)",
+      [scope, cleared.id, draft.id, draft.content_hash]), { code: '23514' });
+    const edited = (await scoped("update public.email_drafts_and_queue set body = 'Reviewed revision' where id = $1 returning content_hash",
+      [draft.id])).rows[0];
+    await db.query('update public.workspaces set daily_send_cap = 20 where id = $1', [scope]);
+    assert.equal((await review('approve_and_queue', [{ ...snapshot, snapshotHash: edited.content_hash }]))[0].ok, true);
+    assert.equal((await db.query('select status from public.email_drafts_and_queue where id = $1', [draft.id])).rows[0].status, 'queued');
+    assert.equal((await db.query('select id from public.outbound_deliveries where draft_id = $1', [draft.id])).rows.length, 0);
+  });
+
+  await t.test('research saves public contact provenance as blocked and never confirms a mailbox', async () => {
+    const scope = workspaceB.workspace_id;
+    const website = 'https://workflow-contact.example.test';
+    const { rows: [lead] } = await db.query(`insert into public.leads (workspace_id,campaign_id,company_name,country)
+      values ($1,$2,'Workflow contact fixture','United Kingdom') returning id`, [scope, workspaceB.campaign_id]);
+    await db.query(`insert into public.lead_source_records (workspace_id,lead_id,provider_key,external_id,metadata_json)
+      values ($1,$2,'companies_house','00160000','{"sicCodes":["62012"]}')`, [scope, lead.id]);
+    await db.query(`update public.ai_provider_quotas set requests_limit = 100, resets_at = now() + interval '1 day'
+      where workspace_id = $1 and provider = 'gemini'`, [scope]);
+    await asAuthenticated(db, workspaceB.user_id, (tx) => tx.query('select public.enqueue_research_job($1,$2)', [scope, lead.id]));
+    await db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      const { rows: [{ result: job }] } = await tx.query('select public.claim_research_work($1) as result', [scope]);
+      assert.equal(job.leadId, lead.id);
+      const lease = [scope, job.jobId, job.leaseToken];
+      const { rows: [quota] } = await tx.query("select public.reserve_research_quota($1,$2,$3,'gemini',200) as result", lease);
+      assert.equal(quota.result.state, 'reserved');
+      const result = { summary: 'Fixture', painPoints: [], techStackSignals: [], buyingTriggers: [], recommendedAngle: 'Fixture',
+        targetPersonas: [], opportunityScore: 80, confidenceScore: 70, serviceFitScore: 75 };
+      const evidence = { coverage: 'website_and_registry', sources: [{ url: website }], workflow: { website, contacts: [
+        { email: 'hello@workflow-contact.example.test', source: `${website}/contact` },
+        { name: 'Jane Fixture', designation: 'Director', source: `${website}/team` },
+        { email: 'personal@gmail.com', source: `${website}/contact` },
+      ] } };
+      assert.equal((await tx.query("select public.persist_research_result($1,$2,$3,'gemini','fixture',$4,$5) as result",
+        [...lease, result, evidence])).rows[0].result.state, 'completed');
+    });
+    const { rows: contacts } = await db.query('select email, source_ref, mailbox_confirmed from public.lead_contacts where lead_id = $1', [lead.id]);
+    assert.equal(contacts.length, 2);
+    assert.ok(contacts.every((contact) => contact.mailbox_confirmed === false && contact.source_ref.startsWith(website)));
+    const { rows: [review] } = await db.query('select subscriber_type,basis,reviewed_by from public.outreach_recipient_reviews where lead_id = $1', [lead.id]);
+    assert.deepEqual(review, { subscriber_type: 'unknown', basis: 'blocked', reviewed_by: null });
+    assert.equal((await db.query('select legal_eligibility from public.leads where id = $1', [lead.id])).rows[0].legal_eligibility, 'Unknown');
+  });
+
+  await t.test('scheduler heartbeat is scoped and service-only', async () => {
+    const scope = workspaceA.workspace_id;
+    await assert.rejects(asAuthenticated(db, workspaceA.user_id, (tx) =>
+      tx.query('select public.record_scheduler_heartbeat($1)', [scope])), { code: '42501' });
+    await db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      assert.ok((await tx.query('select public.record_scheduler_heartbeat($1) as data', [scope])).rows[0].data.lastSeen);
+    });
+    await asAuthenticated(db, workspaceB.user_id, async (tx) => {
+      const { rows } = await tx.query('select scheduler_seen_at from public.worker_schedules where workspace_id = $1', [scope]);
+      assert.equal(rows.length, 0);
+    });
   });
 });

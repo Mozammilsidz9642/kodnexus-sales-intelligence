@@ -11,6 +11,9 @@ import { useLiveData } from './live-workspace-data.js';
 import { LiveWorkerStatus } from './LiveWorkerStatus.js';
 import { LiveCrm, LiveDiscovery, LiveOutreach, LiveResearch } from './pipeline/LivePipelineViews.js';
 import { LivePipelineOverview, WorkflowGuide } from './WorkflowGuide.js';
+import { LiveLeadReview } from './pipeline/LiveLeadReview.js';
+import { LiveEmailReview } from './pipeline/LiveEmailReview.js';
+import type { ReviewQueue } from './pipeline/review-queues.js';
 
 type FoundationData = {
   settings: WorkspaceSettings;
@@ -113,17 +116,19 @@ function LiveFoundation({ session }: { session: WorkspaceSession }) {
   </>;
 }
 
-export function LiveWorkspaceView({ view, session, workspaceName, onNavigate }: {
+export function LiveWorkspaceView({ view, session, workspaceName, onNavigate, onReview, reviewQueue }: {
   view: View; session: WorkspaceSession; workspaceName: string; onNavigate: (view: View) => void;
+  onReview?: (queue: ReviewQueue) => void; reviewQueue?: ReviewQueue;
 }) {
   const [showWorkers, setShowWorkers] = useState(true);
   if (view === 'Overview') return <>
     <div className="page-heading"><h1>{workspaceName}</h1><p>Your workspace is ready.</p></div>
-    <LivePipelineOverview session={session} onNavigate={onNavigate} />
+    <LivePipelineOverview session={session} onNavigate={onNavigate} onReview={onReview ?? ((queue) =>
+      onNavigate(queue === 'Drafts Awaiting Stage B' ? 'Email Review' : 'Lead Review'))} />
     <section className="panel workspace-access"><div className="panel-heading"><h2>Workspace access</h2></div>
       <p>Signed in as {session.actorRole}.</p>
     </section>
-    <section className="panel" aria-label="Worker status">
+    <section className="panel" id="live-worker-status" aria-label="Worker status">
       <div className="panel-heading"><h2>Worker status</h2>
         <button type="button" className="button button-quiet" aria-expanded={showWorkers} onClick={() => setShowWorkers(!showWorkers)}>
           {showWorkers ? 'Hide schedules' : 'Show schedules'}
@@ -140,6 +145,9 @@ export function LiveWorkspaceView({ view, session, workspaceName, onNavigate }: 
     'Lead Discovery': <LiveDiscovery session={session} onManageCampaigns={() => onNavigate('Company & Campaigns')} />,
     Research: <LiveResearch session={session} onAddLead={addLead} />,
     CRM: <LiveCrm session={session} onAddLead={addLead} onDrafts={() => onNavigate('Outreach & Sales')} />,
+    'Lead Review': <LiveLeadReview session={session} initialQueue={reviewQueue === 'Drafts Awaiting Stage B' ? undefined : reviewQueue}
+      onCompliance={() => onNavigate('Outreach & Sales')} />,
+    'Email Review': <LiveEmailReview session={session} awaitingOnly={reviewQueue === 'Drafts Awaiting Stage B'} />,
     'Outreach & Sales': <LiveOutreach session={session} onAddLead={addLead} />,
   };
   if (!(view in content)) return null;

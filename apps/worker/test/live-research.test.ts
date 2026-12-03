@@ -73,3 +73,21 @@ it.each(['quota', 'kill_switch', 'quota_unconfigured'])('defers %s without calli
     .resolves.toMatchObject({ deferred: 1, workspacePaused: reason === 'kill_switch' });
   expect(complete).not.toHaveBeenCalled();
 });
+
+it('reserves the registry lookup separately and keeps sourced contact details out of the AI prompt', async () => {
+  const rpc = vi.fn<Rpc>().mockResolvedValueOnce({ ...claim, websiteUrl: 'https://fixture.com',
+    registry: [{ external_id: '00000123' }] })
+    .mockResolvedValueOnce({ state: 'reserved' }).mockResolvedValueOnce({ state: 'reserved' }).mockResolvedValueOnce({ state: 'completed' });
+  const officers = vi.fn().mockResolvedValue([{ name: 'EXAMPLE, Jane', officer_role: 'director' }]);
+  const collect = vi.fn().mockResolvedValue({ ...evidence, verifiedWebsite: 'https://fixture.com', contacts: [
+    { email: 'contact@fixture.com', source: 'https://fixture.com/contact' },
+  ] });
+  const complete = vi.fn<typeof completeResearch>().mockResolvedValue({ model: 'fixture', result: { ...modelResult, serviceFitScore: 80 } });
+  await expect(runLiveResearch('scope', 1, [gemini], { rpc, collect, complete, officers, registryKey: 'fixture' }))
+    .resolves.toMatchObject({ completed: 1 });
+  expect(rpc.mock.calls[1]?.[0]).toBe('reserve_research_registry_request');
+  expect(officers.mock.invocationCallOrder[0]).toBeGreaterThan(rpc.mock.invocationCallOrder[1]!);
+  expect(collect.mock.calls[0]?.[0].registry[0].metadata_json.officers).toHaveLength(1);
+  expect(complete.mock.calls[0]?.[1].prompt).not.toContain('contact@fixture.com');
+  expect(rpc.mock.calls[3]?.[1].evidence).toMatchObject({ workflow: { contacts: [{ email: 'contact@fixture.com' }] } });
+});

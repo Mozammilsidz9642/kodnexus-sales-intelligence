@@ -13,6 +13,7 @@ import {
   liveNoteSchema,
   selectBestAssignee,
   snapshotHashSchema,
+  workflowReviewSchema,
 } from '@kodnexus/shared';
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
@@ -72,10 +73,32 @@ export function createCrmRoutes(resolveActor?: ResolveActor) {
   }));
   routes.post('/crm/tags', withRole, requireLiveWorkspace, pipelineWrite(canManageSales),
     writePipeline({ table: 'lead_tags', schema: leadTagSchema }));
+  routes.post('/crm/workflow-review', withRole, requireLiveWorkspace, pipelineWrite(canManageTeam), async (c) => {
+    const input = workflowReviewSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!input.success) return c.json(invalidPipelinePayload, 400);
+    const { action, items } = input.data;
+    if (new Set(items.map(({ id }) => id)).size !== items.length) return c.json(invalidPipelinePayload, 400);
+    const { data, error } = await c.var.liveClient!.rpc('review_workflow_items', {
+      scope_id: c.var.roleContext.workspaceId, action_name: action, items,
+      sender: process.env.OUTREACH_FROM_EMAIL?.trim() || null,
+    });
+    if (error || !data) return databaseFailure(c, error);
+    return c.json({ data });
+  });
   routes.post('/crm/approvals', withRole, requireLiveWorkspace, pipelineWrite(canManageTeam), async (c) => {
     const input = liveApprovalSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!input.success) return c.json(invalidPipelinePayload, 400);
     const value = input.data;
+    const sender = value.stage === 'lead_approval' ? process.env.OUTREACH_FROM_EMAIL?.trim() : undefined;
+    if (sender) {
+      const result = await c.var.liveClient!.rpc('approve_workflow_lead', {
+        scope_id: c.var.roleContext.workspaceId, target_lead_id: value.leadId, sender,
+      });
+      if (result.error?.code === '23514') return c.json({ error: { code: 'APPROVAL_CONFLICT',
+        message: 'Review the current lead before granting Stage A.' } }, 409);
+      if (result.error || !result.data) return databaseFailure(c, result.error);
+      return c.json({ data: result.data }, 201);
+    }
     const { data, error } = await c.var.liveClient!.rpc('record_pipeline_approval', {
       scope_id: c.var.roleContext.workspaceId, target_lead_id: value.leadId, approval_stage: value.stage,
       ...(value.stage === 'email_approval' ? { target_draft_id: value.draftId, expected_hash: value.snapshotHash } : {}),

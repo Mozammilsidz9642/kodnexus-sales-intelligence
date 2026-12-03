@@ -76,16 +76,33 @@ async function main(): Promise<void> {
       const stop = new AbortController();
       const shutdown = () => stop.abort();
       process.once('SIGINT', shutdown).once('SIGTERM', shutdown);
+      let recording = false;
+      const beat = async () => {
+        if (recording || stop.signal.aborted) return;
+        recording = true;
+        try {
+          await rpc('record_scheduler_heartbeat', { scope_id: workspace.data });
+        } catch {
+          console.error(JSON.stringify({ task: 'scheduler', state: 'heartbeat_unavailable' }));
+        } finally {
+          recording = false;
+        }
+      };
+      const heartbeat = values.once ? undefined : setInterval(() => void beat(), 30_000);
+      if (heartbeat) void beat();
       try {
         await runScheduler(workspace.data, rpc, {
           discovery: (client) => discovery(client, true),
-          research: (client) => runLiveResearch(workspace.data, 3, configuredAi(), { rpc: client }),
+          research: (client) => runLiveResearch(workspace.data, 3, configuredAi(), {
+            rpc: client, registryKey: process.env.COMPANIES_HOUSE_API_KEY?.trim(),
+          }),
           draft: (client) => runLiveOutreach(workspace.data, 3, configuredAi(), { rpc: client }),
         }, { once: values.once === true, signal: stop.signal, report: (result) => {
           console.log(JSON.stringify(result));
           if (values.once && ['failed', 'database_unavailable', 'unavailable', 'interrupted'].includes(String(result.state))) process.exitCode = 1;
         } });
       } finally {
+        clearInterval(heartbeat);
         process.off('SIGINT', shutdown).off('SIGTERM', shutdown);
       }
       return;
@@ -101,7 +118,7 @@ async function main(): Promise<void> {
     if (task) {
       const run = task === 'research' ? runLiveResearch : runLiveOutreach;
       const result = await executeWorkerRun(workspace.data, task, 'manual', rpc,
-        (client) => run(workspace.data, limit, configuredAi(provider), { rpc: client }));
+        (client) => run(workspace.data, limit, configuredAi(provider), { rpc: client, registryKey: process.env.COMPANIES_HOUSE_API_KEY?.trim() }));
       console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...result.details, state: result.state }, null, 2));
       if (['failed', 'unavailable', 'interrupted'].includes(result.state)) process.exitCode = 1;
       return;

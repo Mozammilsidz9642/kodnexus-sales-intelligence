@@ -1,5 +1,21 @@
 # Kodnexus AI Sales Intelligence
 
+## Workflow automation v2
+
+1. In **Company & Campaigns**, save the business profile, offering and ICP. Set the minimum qualification score and discovery target, link the records to a campaign, and activate it.
+2. Start the local scheduler after applying migration `0016`. It runs discovery, research and drafting within the existing schedules and quotas. **Overview → Worker status** reports a recent heartbeat and its timestamp. An offline scheduler leaves jobs in Supabase.
+3. From **Overview → Action Center**, open **Lead Review**. Review research, source links and contact evidence. A Founder or Admin gives Stage A approval and records recipient clearance. Configure `OUTREACH_FROM_EMAIL` on the API to queue the first AI draft when both decisions are present.
+4. In **Email Review**, check the exact recipient, sender, content and source evidence. Save any changes, then use **Approve Stage B & Queue**. The queue holds an approved dispatch request. Scheduled delivery only reconciles prior attempts.
+
+```sh
+npm run start:worker -- --dry-run
+npm run start:worker -- --live --workspace WORKSPACE_UUID
+```
+
+The Companies House pilot covers the UK and retains India exclusion. The researcher checks website URLs already supplied with a lead or its registry evidence. It confirms contact provenance against a published company number, records explicit corporate role mailboxes, and can match active registry directors to names published on the same site. Registry-only leads remain **Contact Pending** when no usable contact is available. A published address does not confirm mailbox ownership or establish lawful basis. The worker records evidence and a manager records the legal decision. [ICO B2B marketing guidance](https://ico.org.uk/for-organisations/direct-marketing-and-privacy-and-electronic-communications/business-to-business-marketing/)
+
+Apply `0016_workflow_automation_upgrade.sql` to the approved test database before deploying the v2 API and worker. Keep live delivery disabled during smoke tests. [Local worker runbook](docs/deployment/local-workers.md)
+
 Internal AI-assisted business development, automatic lead discovery, company research, contact enrichment, CRM, and personalized outreach platform for **Kodnexus**.
 
 - **Prototype Reference:** Upgrade 2 is locked as the UI/UX and workflow reference.
