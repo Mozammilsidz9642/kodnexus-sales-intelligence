@@ -25,7 +25,8 @@ export const canManageSales = (role: Role) => role === 'Founder' || role === 'Ad
 
 export const leadRead = { table: 'leads', newestBy: 'updated_at', columns: 'id, campaign_id, company_name, website_url, normalized_domain, country, industry, pipeline_stage, assigned_to_member_id, archived, opted_out, lead_approved, legal_eligibility' };
 
-export function readPipeline(resources: Record<string, ReadResource>) {
+export function readPipeline(resources: Record<string, ReadResource>,
+  present: (data: Record<string, Record<string, unknown>[]>) => object = (data) => data) {
   return async (c: PipelineContext) => {
     const client = c.var.liveClient!;
     const workspaceId = c.var.roleContext.workspaceId!;
@@ -33,11 +34,14 @@ export function readPipeline(resources: Record<string, ReadResource>) {
       const query = client.from(resource.table).select(resource.columns).eq('workspace_id', workspaceId);
       if (resource.newestBy) query.order(resource.newestBy, { ascending: false });
       const result = await query.order('id').limit(100);
-      return { name, ...result };
+      const rows: unknown = result.data;
+      const data = Array.isArray(rows) ? rows.filter((row): row is Record<string, unknown> =>
+        typeof row === 'object' && row !== null && !Array.isArray(row)) : [];
+      return { name, data, error: result.error };
     }));
     const failure = results.find(({ error }) => error);
     if (failure) return databaseFailure(c, failure.error);
-    return c.json({ data: Object.fromEntries(results.map(({ name, data }) => [name, data ?? []])) });
+    return c.json({ data: present(Object.fromEntries(results.map(({ name, data }) => [name, data ?? []]))) });
   };
 }
 

@@ -199,10 +199,11 @@ it('passes a verified discovered website through the existing fenced research pe
 
 it('releases research without reserving AI quota when the only source is an unverified site', async () => {
   const mocks = researchMocks({ websiteUrl: 'https://unverified.com' });
-  mocks.rpc.mockResolvedValueOnce({ state: 'failed' });
+  mocks.rpc.mockResolvedValueOnce({ state: 'completed', routing: 'needs_review' });
   const collect = async (): Promise<EvidenceReport> => ({ coverage: 'website_only',
     sources: [{ id: 'website-1', kind: 'website', url: 'https://unverified.com/', excerpt: 'Accounting software' }] });
-  await expect(runLiveResearch('scope', 1, [gemini], { ...mocks, collect })).resolves.toMatchObject({ failed: 1 });
+  await expect(runLiveResearch('scope', 1, [gemini], { ...mocks, collect }))
+    .resolves.toMatchObject({ failed: 0, completed: 1, reviewRequired: 1 });
   expect(mocks.complete).not.toHaveBeenCalled();
-  expect(mocks.rpc.mock.calls.map(([operation]) => operation)).toEqual(['claim_research_work', 'retry_research_work']);
+  expect(mocks.rpc.mock.calls.map(([operation]) => operation)).toEqual(['claim_research_work', 'finish_research_without_evidence']);
 });

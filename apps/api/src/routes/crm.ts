@@ -17,7 +17,7 @@ import {
 } from '@kodnexus/shared';
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
-import { databaseFailure, requireLiveWorkspace } from '../lib/live-workspace.js';
+import { crmReviewPayload, databaseFailure, requireLiveWorkspace } from '../lib/live-workspace.js';
 import { canManageSales, invalidPipelinePayload, leadRead, pipelineWrite, readPipeline, writePipeline } from '../lib/pipeline-persistence.js';
 import { roleContext, type ResolveActor, type RoleContextEnv } from '../middleware/role-context.js';
 
@@ -58,9 +58,12 @@ export function createCrmRoutes(resolveActor?: ResolveActor) {
     tags: { table: 'lead_tags', columns: 'id,lead_id,tag_label' },
     activities: { table: 'lead_activity_events', newestBy: 'created_at', columns: 'id,lead_id,description,event_type,created_at' },
     approvals: { table: 'approval_records', newestBy: 'decided_at', columns: 'id,entity_id,draft_id,stage,decision,snapshot_hash,decided_at,invalidated_at' },
-    research: { table: 'company_research', newestBy: 'updated_at', columns: 'id,lead_id,summary,opportunity_score,confidence_score,source_urls' },
+    research: { table: 'company_research', newestBy: 'updated_at', columns: 'id,lead_id,summary,opportunity_score,service_fit_score,confidence_score,verified_website_url,qualification_status,source_urls,grounding:raw_evidence_json->grounding,officer_provenance:raw_evidence_json->registry,domain_mail:raw_evidence_json->domainMail' },
+    researchJobs: { table: 'research_jobs', newestBy: 'updated_at', columns: 'id,lead_id,status,error_code,next_attempt_at' },
+    contacts: { table: 'lead_contacts', newestBy: 'created_at', columns: 'id,lead_id,full_name,designation,email,source_ref,verification_status,mailbox_confirmed,mx_status,mx_checked_at,public_source_evidence' },
+    recipientReviews: { table: 'outreach_recipient_reviews', newestBy: 'reviewed_at', columns: 'id,lead_id,contact_id,email,source_ref,subscriber_type,basis,reviewed_by,reviewed_at' },
     drafts: { table: 'email_drafts_and_queue', newestBy: 'created_at', columns: 'id,lead_id,contact_id,sender_email,recipient_email,subject,body,scheduled_for,status,content_hash,email_approved' },
-  }));
+  }, crmReviewPayload));
   routes.patch('/crm/leads/:id', withRole, requireLiveWorkspace, operator,
     writePipeline({ table: 'leads', schema: liveLeadUpdateSchema }));
   routes.post('/crm/notes', withRole, requireLiveWorkspace, operator, writePipeline({

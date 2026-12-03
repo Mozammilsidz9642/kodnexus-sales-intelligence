@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { createDiscoveryRpc, StaleLease, type Rpc } from '../src/live-discovery.js';
 import { executeWorkerRun, runScheduler, WorkerConfigurationError } from '../src/live-scheduler.js';
+import { runLiveResearch } from '../src/live-research.js';
+import type { EvidenceReport } from '../src/web-researcher.js';
 
 it('uses the database lease before work and resumes deferred jobs at later ticks', async () => {
   const rpc = vi.fn<Rpc>()
@@ -90,4 +92,74 @@ it('reports the failed RPC and safe error code without exposing the response det
   expect(report).toHaveBeenNthCalledWith(1, { task: 'discovery', state: 'database_unavailable',
     operation: 'claim_worker_run', databaseCode: 'PGRST202', httpStatus: 404 });
   expect(JSON.stringify(report.mock.calls)).not.toContain('fixture-private-response');
+});
+
+it('hands off during one scheduler cycle and continues research after a lead needs review', async () => {
+  const first = '00000000-0000-4000-8000-000000000001';
+  const second = '00000000-0000-4000-8000-000000000002';
+  const visits: string[] = [];
+  const researchQueue: string[] = [];
+  const verified = 'https://qualified.com';
+  const claims = [{ kind: 'summary' as const, evidenceId: 'website-1', quote: 'Public website mentions: software.' }];
+  const rpc: Rpc = async (operation, args) => {
+    switch (operation) {
+      case 'claim_worker_run': return { state: 'claimed', token: 'scheduler-token', action: args.task === 'delivery' ? 'reconcile' : 'run' };
+      case 'renew_worker_run': return { allowed: true };
+      case 'finish_worker_run': return {};
+      case 'claim_research_work': {
+        const jobId = researchQueue.shift();
+        return jobId ? { state: 'running', jobId, leaseToken: jobId, companyName: jobId, registry: [],
+          offering: { name: 'Software' }, icp: {}, websiteUrl: jobId === second ? verified : null } : { state: 'idle' };
+      }
+      case 'finish_research_without_evidence':
+        expect(args.target_job_id).toBe(first);
+        visits.push('contact-pending');
+        return { state: 'completed', routing: 'needs_review' };
+      case 'reserve_research_quota':
+        expect(args.target_job_id).toBe(second);
+        return { state: 'reserved' };
+      case 'persist_research_result':
+        expect(args).toMatchObject({ target_job_id: second, evidence: {
+          domainMail: { mxStatus: 'available', mailboxExistenceVerified: false },
+          workflow: { website: verified, contacts: [{ email: 'office@qualified.com' }] },
+        } });
+        visits.push('researched');
+        return { state: 'completed', routing: 'qualified' };
+      case 'reconcile_scheduled_delivery':
+        visits.push('reconcile');
+        return { state: 'reconciled' };
+      default: throw new Error(`Unexpected operation: ${operation}`);
+    }
+  };
+  const report = vi.fn();
+  await runScheduler('workspace', rpc, {
+    discovery: async () => {
+      researchQueue.push(first, second);
+      visits.push('discovery');
+      return { state: 'completed' };
+    },
+    research: (client) => runLiveResearch('workspace', 3, [{ provider: 'gemini', key: 'fixture', model: 'fixture' }], {
+      rpc: client,
+      collect: async ({ websiteUrl }): Promise<EvidenceReport> => websiteUrl ? {
+        verifiedWebsite: verified, coverage: 'website_only',
+        sources: [{ id: 'website-1', kind: 'website', url: `${verified}/services`, excerpt: 'Software' }],
+        contacts: [{ email: 'office@qualified.com', source: `${verified}/contact`,
+          excerpt: 'office@qualified.com', retrievedAt: '2026-12-04T08:00:00.000Z',
+          contactCategory: 'generic_business', verificationStatus: 'public_source_unverified' }],
+      } : { coverage: 'none', sources: [] },
+      checkMail: async (website) => ({ domain: website ? 'qualified.com' : null, checkedAt: null,
+        mxStatus: website ? 'available' : 'unverified', mailboxExistenceVerified: false }),
+      complete: async () => ({ model: 'fixture', result: { summary: claims[0]!.quote,
+        painPoints: [], techStackSignals: [], buyingTriggers: [], recommendedAngle: 'Fixture', targetPersonas: [],
+        serviceFitScore: 90, opportunityScore: 80, confidenceScore: 85, evidenceIds: ['website-1'],
+        grounding: { claims, missingEvidence: [] } } }),
+    }),
+    draft: async () => {
+      visits.push('check-drafts');
+      return { claimed: 0 };
+    },
+  }, { once: true, signal: new AbortController().signal, report });
+  expect(visits).toEqual(['discovery', 'contact-pending', 'researched', 'check-drafts', 'reconcile']);
+  expect(report).toHaveBeenCalledWith({ task: 'research', state: 'completed', reviewRequired: 1 });
+  expect(report).toHaveBeenCalledWith({ task: 'draft', state: 'idle' });
 });

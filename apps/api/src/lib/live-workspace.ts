@@ -22,3 +22,29 @@ export function databaseFailure(c: Context<RoleContextEnv>, error?: { code?: str
     default: return c.json({ error: { code: 'DATABASE_UNAVAILABLE', message: 'Workspace data is temporarily unavailable' } }, 503);
   }
 }
+
+export function crmReviewPayload(data: Record<string, Record<string, unknown>[]>) {
+  const research = new Map(data.research?.map((row) => [row.lead_id, row]));
+  const jobs = new Map(data.researchJobs?.map((row) => [row.lead_id, row]));
+  const reviews = new Map(data.recipientReviews?.map((row) => [row.contact_id, row]));
+  const assessmentRequired = new Set<unknown>();
+  const contacts = (data.contacts ?? []).map((contact) => {
+    const review = reviews.get(contact.id);
+    const email = typeof contact.email === 'string' ? contact.email.trim().toLowerCase() : '';
+    const current = Boolean(contact.source_ref && review?.reviewed_by && review.source_ref === contact.source_ref && review.email === email);
+    const recipientCompliance = !email ? null : !current ? 'Requires eligibility assessment'
+      : review?.basis === 'consent' || review?.basis === 'legitimate_interests' ? 'Cleared by reviewer' : 'Blocked';
+    if (recipientCompliance === 'Requires eligibility assessment') assessmentRequired.add(contact.lead_id);
+    const mxStatus = contact.mx_status === 'available' || contact.mx_status === 'unavailable' ? contact.mx_status : 'unverified';
+    return { ...contact, mxStatus, recipientCompliance };
+  });
+  const leads = (data.leads ?? []).map((lead) => {
+    const qualification = research.get(lead.id)?.qualification_status;
+    const reviewStatus = qualification === 'below_threshold' ? 'Below Threshold'
+      : lead.pipeline_stage === 'Contact Pending' ? 'Contact Pending'
+      : jobs.get(lead.id)?.error_code === 'no_evidence' || qualification !== 'qualified' || assessmentRequired.has(lead.id)
+        ? 'Needs Review' : 'Qualified';
+    return { ...lead, reviewStatus, contactAssessmentRequired: assessmentRequired.has(lead.id) };
+  });
+  return { ...data, leads, contacts };
+}

@@ -41,7 +41,8 @@ describe('live pipeline persistence', () => {
   it.each([
     ['discovery', ['data_sources', 'discovery_jobs', 'campaigns', 'leads']],
     ['research', ['leads', 'company_research_findings', 'company_research', 'research_jobs', 'ai_provider_quotas', 'lead_contacts']],
-    ['crm', ['leads', 'workspace_members', 'lead_notes', 'lead_tags', 'lead_activity_events', 'approval_records', 'company_research', 'email_drafts_and_queue']],
+    ['crm', ['leads', 'workspace_members', 'lead_notes', 'lead_tags', 'lead_activity_events', 'approval_records', 'company_research',
+      'research_jobs', 'lead_contacts', 'outreach_recipient_reviews', 'email_drafts_and_queue']],
     ['outreach', ['leads', 'approval_records', 'email_drafts_and_queue', 'outreach_draft_compliance', 'lead_contacts', 'outreach_recipient_reviews',
       'outreach_draft_jobs', 'outbound_deliveries', 'outreach_inbound_events', 'email_replies', 'suppression_entries', 'follow_up_tasks', 'meetings', 'deals']],
   ])('scopes every %s read to the verified workspace', async (path, tables) => {
@@ -52,6 +53,61 @@ describe('live pipeline persistence', () => {
     expect(from.mock.calls.map(([table]) => table)).toEqual(['workspace_members', ...tables]);
     for (const read of reads) expect(read.eq).toHaveBeenCalledExactlyOnceWith('workspace_id', workspaceId);
     expect(createAdminSupabaseClient).not.toHaveBeenCalled();
+  });
+
+  it('exposes scoped CRM research and distinguishes MX from human recipient assessment', async () => {
+    const source = 'https://fixture.com/team';
+    const grounding = { claims: [{ evidenceId: 'website-1', quote: 'Public website mentions: software.' }],
+      missingEvidence: ['No independently verified company metrics were supplied.'] };
+    const research = query([{ lead_id: leadId, verified_website_url: 'https://fixture.com', service_fit_score: 83,
+      qualification_status: 'qualified', grounding, officer_provenance: [{ external_id: '00000123' }] },
+    { lead_id: recordId, qualification_status: 'below_threshold' }]);
+    const contacts = query([{ id: recordId, lead_id: leadId, source_ref: source, email: 'office@fixture.com',
+      mx_status: 'available', mailbox_confirmed: false, public_source_evidence: { source, contactCategory: 'generic_business' } }]);
+    const reviews = query([{ contact_id: recordId, email: 'office@fixture.com', source_ref: source, reviewed_by: null, basis: 'blocked' }]);
+    const leads = query([{ id: leadId, pipeline_stage: 'Researched' }, { id: recordId, pipeline_stage: 'Contact Pending' }]);
+    const reads = new Map([['leads', leads], ['company_research', research], ['lead_contacts', contacts], ['outreach_recipient_reviews', reviews]]);
+    from.mockImplementation((table) => reads.get(String(table)) ?? query([]));
+    const response = await request('crm');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(research.select).toHaveBeenCalledWith(expect.stringContaining('grounding:raw_evidence_json->grounding'));
+    expect(reviews.select).not.toHaveBeenCalledWith(expect.stringContaining(',evidence'));
+    expect(await response.json()).toMatchObject({ data: {
+      leads: [
+        { id: leadId, reviewStatus: 'Needs Review', contactAssessmentRequired: true },
+        { id: recordId, reviewStatus: 'Below Threshold', contactAssessmentRequired: false },
+      ],
+      research: [{ lead_id: leadId, verified_website_url: 'https://fixture.com', service_fit_score: 83,
+        qualification_status: 'qualified', grounding, officer_provenance: [{ external_id: '00000123' }] },
+      { lead_id: recordId, qualification_status: 'below_threshold' }],
+      contacts: [{ lead_id: leadId, mxStatus: 'available', mailbox_confirmed: false,
+        recipientCompliance: 'Requires eligibility assessment', public_source_evidence: { source } }],
+    } });
+  });
+
+  it('uses the server-configured sender for Stage A and recipient clearance auto-drafting', async () => {
+    vi.stubEnv('OUTREACH_FROM_EMAIL', ' sender@fixture.com ');
+    try {
+      const result = { id: recordId, draftQueued: true };
+      rpc.mockResolvedValue({ data: result, error: null });
+      const approval = await request('crm/approvals', 'POST', { stage: 'lead_approval', leadId });
+      expect(approval.status).toBe(201);
+      expect(await approval.json()).toEqual({ data: result });
+      from.mockReturnValueOnce(query({ role: 'Founder' }));
+      const clearance = await request('outreach/recipient-reviews', 'POST', {
+        contactId: recordId, subscriber: 'corporate', legalBasis: 'legitimate_interests', evidence: 'Public business contact, reviewed',
+      });
+      expect(clearance.status).toBe(201);
+      expect(await clearance.json()).toEqual({ data: result });
+      expect(rpc.mock.calls).toEqual([
+        ['approve_workflow_lead', { scope_id: workspaceId, target_lead_id: leadId, sender: 'sender@fixture.com' }],
+        ['review_workflow_recipient', { scope_id: workspaceId, target_contact_id: recordId, subscriber: 'corporate',
+          legal_basis: 'legitimate_interests', review_evidence: 'Public business contact, reviewed', sender: 'sender@fixture.com' }],
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('queues discovery with stored campaign links, usable sources, and the effective India default', async () => {

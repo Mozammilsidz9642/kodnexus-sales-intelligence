@@ -44,7 +44,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0019', async (t) => {
+test('Supabase database migrations 0001–0020', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -62,6 +62,7 @@ test('Supabase database migrations 0001–0019', async (t) => {
   await applySql(db, '../migrations/0017_website_discovery_cache.sql');
   await applySql(db, '../migrations/0018_contact_provenance_enrichment.sql');
   await applySql(db, '../migrations/0019_contact_mx_validation.sql');
+  await applySql(db, '../migrations/0020_pipeline_orchestration_polish.sql');
   const { rows: [workspaceA, workspaceB] } = await db.query('select * from fixture_ids order by label');
 
   await t.test('OTP acceptance binds a verified invite and a revoked token loses RLS access immediately', async () => {
@@ -966,6 +967,86 @@ test('Supabase database migrations 0001–0019', async (t) => {
     const { rows: reviews } = await db.query('select basis,reviewed_by from public.outreach_recipient_reviews where lead_id = $1', [lead.id]);
     assert.deepEqual(reviews, [{ basis: 'blocked', reviewed_by: null }, { basis: 'blocked', reviewed_by: null }]);
     assert.equal((await db.query('select legal_eligibility from public.leads where id = $1', [lead.id])).rows[0].legal_eligibility, 'Unknown');
+  });
+
+  await t.test('pipeline hands off discovery, parks missing evidence, and wakes drafting only after human clearance', async () => {
+    const { workspace_id: scope, campaign_id: campaign, user_id: actor } = workspaceB;
+    const site = 'https://pipeline.example.test';
+    await db.query("update public.campaigns set status = 'Active' where id = $1", [campaign]);
+    await db.query(`update public.worker_schedules set last_outcome = 'idle', enabled = true, next_run_at = now() + interval '1 hour'
+      where workspace_id = $1 and worker_kind in ('research', 'draft')`, [scope]);
+    const service = async (sql, args) => db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      return (await tx.query(sql, args)).rows[0].result;
+    });
+    async function newLead(label, website) {
+      return (await db.query(`insert into public.leads (workspace_id,campaign_id,company_name,country,website_url)
+        values ($1,$2,$3,'United Kingdom',$4) returning id`, [scope, campaign, label, website])).rows[0].id;
+    }
+    async function due(task) {
+      return (await db.query('select next_run_at <= now() as due from public.worker_schedules where workspace_id = $1 and worker_kind = $2',
+        [scope, task])).rows[0].due;
+    }
+    const pending = await newLead('Insufficient evidence fixture', 'https://unproven.example.test');
+    await asAuthenticated(db, actor, (tx) => tx.query('select public.enqueue_research_job($1,$2)', [scope, pending]));
+    const qualified = await newLead('Qualified named contact fixture', null);
+    assert.equal(await due('research'), false);
+    await db.query("insert into public.lead_source_records (workspace_id,lead_id,provider_key,external_id) values ($1,$2,'companies_house','00200001')",
+      [scope, qualified]);
+    assert.equal(await due('research'), true);
+    const first = await service('select public.claim_research_work($1) as result', [scope]);
+    assert.equal(first.leadId, pending);
+    assert.deepEqual(await service('select public.finish_research_without_evidence($1,$2,$3) as result',
+      [scope, first.jobId, first.leaseToken]), { state: 'completed', routing: 'needs_review' });
+    assert.equal((await db.query('select pipeline_stage from public.leads where id = $1', [pending])).rows[0].pipeline_stage, 'Contact Pending');
+    assert.equal((await db.query('select count(*)::int as count from public.company_research where lead_id = $1', [pending])).rows[0].count, 0);
+    const second = await service('select public.claim_research_work($1) as result', [scope]);
+    assert.equal(second.leadId, qualified);
+    const lease = [scope, second.jobId, second.leaseToken];
+    assert.equal((await service("select public.reserve_research_quota($1,$2,$3,'gemini',200) as result", lease)).state, 'reserved');
+    const result = { summary: 'Public website mentions software.', painPoints: [], techStackSignals: [], buyingTriggers: [],
+      recommendedAngle: 'Review possible fit', targetPersonas: [], opportunityScore: 85, confidenceScore: 85, serviceFitScore: 85 };
+    const evidence = { coverage: 'website_and_registry',
+      sources: [{ id: 'website-1', kind: 'website', url: `${site}/services`, excerpt: result.summary }],
+      grounding: { claims: [{ evidenceId: 'website-1', quote: result.summary }], missingEvidence: [] }, workflow: {
+        website: site, contacts: [{ name: 'Jane Fixture', email: 'jane.fixture@pipeline.example.test',
+          source: `${site}/contact`, excerpt: 'jane.fixture@pipeline.example.test', retrievedAt: '2026-12-04T06:00:00.000Z',
+          contactCategory: 'named_professional', verificationStatus: 'public_source_unverified' }],
+      } };
+    assert.equal((await service("select public.persist_research_result($1,$2,$3,'gemini','fixture',$4,$5) as result",
+      [...lease, result, evidence])).routing, 'qualified');
+    assert.equal((await db.query('select pipeline_stage from public.leads where id = $1', [qualified])).rows[0].pipeline_stage, 'Researched');
+    assert.equal((await db.query("select count(*)::int as count from public.audit_logs where entity_id = $1 and action = 'research_worker.routed'",
+      [qualified])).rows[0].count, 1);
+    const { rows: [contact] } = await db.query('select id from public.lead_contacts where lead_id = $1', [qualified]);
+    const sender = 'sender@pipeline.example.test';
+    const approved = await asAuthenticated(db, actor, (tx) =>
+      tx.query('select public.approve_workflow_lead($1,$2,$3) as result', [scope, qualified, sender]));
+    assert.equal(approved.rows[0].result.draftQueued, false);
+    assert.equal(await due('draft'), false);
+    const cleared = await asAuthenticated(db, actor, (tx) =>
+      tx.query("select public.review_workflow_recipient($1,$2,'corporate','legitimate_interests','Documented assessment',$3) as result",
+        [scope, contact.id, sender]));
+    assert.equal(cleared.rows[0].result.draftQueued, true);
+    assert.equal(await due('draft'), true);
+    assert.equal((await db.query('select status from public.outreach_draft_jobs where lead_id = $1', [qualified])).rows[0].status, 'queued');
+    assert.equal((await db.query('select count(*)::int as count from public.outbound_deliveries where lead_id = $1', [qualified])).rows[0].count, 0);
+
+    await db.query(`update public.worker_schedules set last_outcome = 'deferred', next_run_at = now() + interval '1 hour'
+      where workspace_id = $1 and worker_kind = 'research'`, [scope]);
+    const mismatch = await newLead('Documented industry mismatch fixture', null);
+    await db.query("insert into public.lead_source_records (workspace_id,lead_id,provider_key,external_id) values ($1,$2,'companies_house','00200002')",
+      [scope, mismatch]);
+    assert.equal(await due('research'), false);
+    const third = await service('select public.claim_research_work($1) as result', [scope]);
+    assert.equal(third.leadId, mismatch);
+    const mismatchLease = [scope, third.jobId, third.leaseToken];
+    assert.equal((await service("select public.reserve_research_quota($1,$2,$3,'gemini',200) as result", mismatchLease)).state, 'reserved');
+    const registryOnly = { coverage: 'registry_only', grounding: { claims: [] },
+      sources: [{ id: 'registry-1', kind: 'registry', url: 'https://find-and-update.company-information.service.gov.uk/company/00200002' }],
+      workflow: { contacts: [], industryMatch: false } };
+    assert.equal((await service("select public.persist_research_result($1,$2,$3,'gemini','fixture',$4,$5) as result",
+      [...mismatchLease, result, registryOnly])).routing, 'below_threshold');
   });
 
   await t.test('website lookup isolates company caches and shares a fenced search budget', async () => {

@@ -9,7 +9,7 @@ type Outcome = 'idle' | 'completed' | 'deferred' | 'failed' | 'paused' | 'reconc
 type Failure = 'worker_failed' | 'configuration_missing' | 'delivery_needs_review';
 type Task = (rpc: Rpc) => Promise<Record<string, unknown>>;
 type Diagnostic = { reason?: string; operation?: string; databaseCode?: string; httpStatus?: number };
-type RunResult = Diagnostic & { state: string; failure?: Failure; details?: Record<string, unknown> };
+type RunResult = Diagnostic & { state: string; failure?: Failure; reviewRequired?: number; details?: Record<string, unknown> };
 
 function databaseDiagnostic(error: WorkerDatabaseError): Diagnostic {
   return { operation: error.operation, databaseCode: error.reason,
@@ -77,7 +77,9 @@ export async function executeWorkerRun(scope: string, task: WorkerKind, mode: 's
     throw error;
   }
   if (mode === 'manual' && taskError) throw taskError;
+  const reviewRequired = task === 'research' ? Number(details?.reviewRequired ?? 0) : 0;
   return { state: status.outcome, ...(status.failure ? { failure: status.failure } : {}), ...diagnostic,
+    ...(Number.isSafeInteger(reviewRequired) && reviewRequired > 0 ? { reviewRequired } : {}),
     ...(mode === 'manual' && details ? { details } : {}) };
 }
 

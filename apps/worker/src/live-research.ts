@@ -24,7 +24,7 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
   const { rpc, collect = collectResearchEvidence, complete = completeResearch, registryKey,
     officers: fetchOfficers = fetchCompaniesHouseOfficers, checkMail = checkWebsiteMailDomain } = dependencies;
   if (!Number.isInteger(limit) || limit < 1 || limit > 10 || !providers.length) throw new Error('Invalid research batch configuration');
-  const summary = { claimed: 0, completed: 0, failed: 0, deferred: 0, workspacePaused: false };
+  const summary = { claimed: 0, completed: 0, failed: 0, deferred: 0, reviewRequired: 0, workspacePaused: false };
 
   for (let item = 0; item < limit; item++) {
     const response = await rpc('claim_research_work', { scope_id: workspaceId });
@@ -86,7 +86,14 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
       const domainMail = await checkMail(evidence.verifiedWebsite);
       const prompt = buildResearchPrompt({ offering: subject.offering, icp: subject.icp }, evidence, domainMail);
       if (!prompt.sources.length) {
-        await release({ reason: 'no_evidence', at: null });
+        const parked = await rpc('finish_research_without_evidence', lease);
+        if (parked.state === 'completed') {
+          summary.completed++;
+          summary.reviewRequired++;
+        } else if (parked.reason === 'kill_switch' || parked.reason === 'lead_unavailable') {
+          await release({ reason: parked.reason, at: parked.reason === 'kill_switch' ? after(300) : null });
+        } else throw new Error('Unexpected research review result');
+        if (summary.workspacePaused) break;
         continue;
       }
       const failures: Retry[] = [];
@@ -135,7 +142,10 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
             ...(officerEvidence ? { registry: [officerEvidence] } : {}), workflow: {
               website: evidence.verifiedWebsite, contacts: evidence.contacts ?? [], industryMatch,
             } } });
-        if (result.state === 'completed') summary.completed++;
+        if (result.state === 'completed') {
+          summary.completed++;
+          if (result.routing === 'contact_pending' || result.routing === 'needs_review') summary.reviewRequired++;
+        }
         else if (result.reason === 'kill_switch' || result.reason === 'lead_unavailable') {
           await release({ reason: result.reason, at: result.reason === 'kill_switch' ? after(300) : null });
         } else throw new Error('Unexpected research save result');
