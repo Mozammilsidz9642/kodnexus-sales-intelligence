@@ -169,3 +169,16 @@ it('defers a stale lease on registry cooldown before calling the AI provider', a
     'claim_research_work', 'reserve_research_registry_request', 'reserve_research_registry_request',
   ]);
 });
+
+it('passes a verified discovered website through the existing fenced research persistence', async () => {
+  const mocks = researchMocks({ registry: [registry] });
+  mocks.rpc.mockResolvedValueOnce({ state: 'miss' }).mockResolvedValueOnce({ state: 'saved' });
+  const collect = vi.fn<typeof collectResearchEvidence>().mockImplementation(async ({ websiteUrl }) =>
+    websiteUrl === 'https://fixture.co.uk' ? { ...evidence, verifiedWebsite: websiteUrl } : evidence);
+  await expect(runLiveResearch('scope', 1, [gemini], { ...mocks, collect, websiteDiscovery: {} }))
+    .resolves.toMatchObject({ completed: 1 });
+  expect(mocks.rpc.mock.calls[2]?.[1]).toMatchObject({ operation: 'save', website: 'https://fixture.co.uk' });
+  expect(mocks.rpc.mock.calls.at(-1)?.[1].evidence).toMatchObject({
+    workflow: { website: 'https://fixture.co.uk' },
+  });
+});

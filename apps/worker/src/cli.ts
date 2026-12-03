@@ -95,6 +95,7 @@ async function main(): Promise<void> {
           discovery: (client) => discovery(client, true),
           research: (client) => runLiveResearch(workspace.data, 3, configuredAi(), {
             rpc: client, registryKey: process.env.COMPANIES_HOUSE_API_KEY?.trim(),
+            websiteDiscovery: { apiKey: process.env.TAVILY_API_KEY?.trim() },
           }),
           draft: (client) => runLiveOutreach(workspace.data, 3, configuredAi(), { rpc: client }),
         }, { once: values.once === true, signal: stop.signal, report: (result) => {
@@ -118,7 +119,10 @@ async function main(): Promise<void> {
     if (task) {
       const run = task === 'research' ? runLiveResearch : runLiveOutreach;
       const result = await executeWorkerRun(workspace.data, task, 'manual', rpc,
-        (client) => run(workspace.data, limit, configuredAi(provider), { rpc: client, registryKey: process.env.COMPANIES_HOUSE_API_KEY?.trim() }));
+        (client) => run(workspace.data, limit, configuredAi(provider), {
+          rpc: client, registryKey: process.env.COMPANIES_HOUSE_API_KEY?.trim(),
+          websiteDiscovery: { apiKey: process.env.TAVILY_API_KEY?.trim() },
+        }));
       console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...result.details, state: result.state }, null, 2));
       if (['failed', 'unavailable', 'interrupted'].includes(result.state)) process.exitCode = 1;
       return;

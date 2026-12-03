@@ -44,7 +44,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0016', async (t) => {
+test('Supabase database migrations 0001–0017', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -59,6 +59,7 @@ test('Supabase database migrations 0001–0016', async (t) => {
   await applySql(db, '../migrations/0014_worker_scheduler.sql');
   await applySql(db, '../migrations/0015_team_invitation_otp.sql');
   await applySql(db, '../migrations/0016_workflow_automation_upgrade.sql');
+  await applySql(db, '../migrations/0017_website_discovery_cache.sql');
   const { rows: [workspaceA, workspaceB] } = await db.query('select * from fixture_ids order by label');
 
   await t.test('OTP acceptance binds a verified invite and a revoked token loses RLS access immediately', async () => {
@@ -904,6 +905,45 @@ test('Supabase database migrations 0001–0016', async (t) => {
     const { rows: [review] } = await db.query('select subscriber_type,basis,reviewed_by from public.outreach_recipient_reviews where lead_id = $1', [lead.id]);
     assert.deepEqual(review, { subscriber_type: 'unknown', basis: 'blocked', reviewed_by: null });
     assert.equal((await db.query('select legal_eligibility from public.leads where id = $1', [lead.id])).rows[0].legal_eligibility, 'Unknown');
+  });
+
+  await t.test('website lookup isolates company caches and shares a fenced search budget', async () => {
+    async function makeLease(workspace) {
+      const { workspace_id: scope, campaign_id: campaign } = workspace;
+      const { rows: [lead] } = await db.query(`insert into public.leads (workspace_id,campaign_id,company_name,country)
+        values ($1,$2,'Website cache fixture','United Kingdom') returning id`, [scope, campaign]);
+      await db.query(`insert into public.lead_source_records (workspace_id,lead_id,provider_key,external_id)
+        values ($1,$2,'companies_house','00170001')`, [scope, lead.id]);
+      const { rows: [job] } = await db.query(`insert into public.research_jobs (workspace_id,lead_id,status,lease_token,lease_expires_at)
+        values ($1,$2,'running',gen_random_uuid(),now() + interval '2 minutes') returning id,lease_token`, [scope, lead.id]);
+      return [scope, job.id, job.lease_token];
+    }
+    const a = await makeLease(workspaceA);
+    const b = await makeLease(workspaceB);
+    const sql = 'select public.research_website_lookup($1,$2,$3,$4,$5,$6,$7) as result';
+    const call = async (lease, operation, website = null, searched = false, retry = null) => db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      return (await tx.query(sql, [...lease, operation, website, searched, retry])).rows[0].result;
+    });
+
+    await assert.rejects(asAuthenticated(db, workspaceA.user_id, (tx) =>
+      tx.query(sql, [...a, 'read', null, false, null])), { code: '42501' });
+    await assert.rejects(call([b[0], ...a.slice(1)], 'read'), { code: '40001' });
+    assert.equal((await call(a, 'read')).state, 'miss');
+    assert.equal((await call(a, 'reserve')).state, 'reserved');
+    await call(a, 'backoff', null, false, 300);
+    assert.equal((await call(b, 'reserve')).state, 'deferred');
+    await call(a, 'save', 'https://verified.fixture.test', true);
+    assert.deepEqual(await call(a, 'read'), { state: 'hit', website: 'https://verified.fixture.test' });
+    assert.equal((await call(b, 'read')).state, 'miss');
+    await call(b, 'save', null, true);
+    assert.equal((await call(b, 'read')).state, 'negative');
+    await db.query("update kodnexus_private.research_website_cache set expires_at = now() where workspace_id = $1", [b[0]]);
+    assert.equal((await call(b, 'read')).state, 'miss');
+    await db.exec("update kodnexus_private.website_search_budget set reserved_searches = 900, next_request_at = '-infinity'");
+    assert.equal((await call(b, 'reserve')).state, 'deferred');
+    await db.exec("update kodnexus_private.website_search_budget set credit_month = (credit_month - interval '1 month')::date");
+    assert.equal((await call(b, 'reserve')).state, 'reserved');
   });
 
   await t.test('scheduler heartbeat is scoped and service-only', async () => {

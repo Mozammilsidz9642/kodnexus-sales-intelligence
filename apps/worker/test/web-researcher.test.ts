@@ -61,3 +61,50 @@ it('retains exact corporate mailbox and director provenance only for an identifi
   expect(await collectResearchEvidence({ ...subject, registry: [{ external_id: '00000999' }],
     websiteUrl: 'https://fixture.com' }, { resolve, read })).not.toHaveProperty('contacts');
 });
+
+const publicAddress = { address: '93.184.216.34', family: 4 };
+const identitySubject = { ...subject, websiteUrl: 'https://fixture.com', registry: [{
+  external_id: '00000123', metadata_json: { postcode: 'CF10 1AA', officers: [{ name: 'EXAMPLE, Jane', officer_role: 'director' }] },
+}] };
+
+it.each([
+  ['<p>Company registration number: 00000123</p>', true],
+  ['<h1>Fixture Limited</h1><p>Office: Cardiff</p>', true],
+  ['<p>Fixture Ltd · CF101AA</p>', true],
+  ['<p>Fixture Ltd · Jane Example, Director</p>', true],
+  ['<p>Unrelated Company · Cardiff · Jane Example</p>', false],
+  ['<p>Fixture Ltd provides independent services.</p>', false],
+  ['<p>Fixture Ltd · Cardiff · Company number 00000124</p>', false],
+  ['<p>Fixture Ltd</p><script>Company number 00000123, Cardiff</script>', false],
+  ['<p>Reference 00000123</p>', false],
+] as const)('checks identity against visible HTML %s', async (html, expected) => {
+  const result = await collectResearchEvidence(identitySubject, {
+    resolve: async () => [publicAddress], read: async (url) => url.pathname === '/' ? html : null,
+  });
+  expect(result.verifiedWebsite).toBe(expected ? 'https://fixture.com' : undefined);
+});
+
+it.each([
+  ['https://internal.example', false], ['https://private.com', true], ['http://downgrade.com', false],
+  ['https://uk.linkedin.com/company/fixture', false], ['https://127.0.0.1', false],
+] as const)('rejects redirect to %s before fetching the target', async (location, resolvesTarget) => {
+  const read = vi.fn().mockResolvedValue({ location });
+  const resolve = vi.fn(async (host: string) => host === 'fixture.com' ? [publicAddress] : [{ address: '10.0.0.1', family: 4 }]);
+  const result = await collectResearchEvidence(identitySubject, { resolve, read });
+  expect(result.verifiedWebsite).toBeUndefined();
+  expect(result.coverage).toBe('registry_only');
+  expect(read).toHaveBeenCalledOnce();
+  expect(resolve).toHaveBeenCalledTimes(resolvesTarget ? 2 : 1);
+});
+
+it('pins the public HTTPS redirect target and verifies the final origin', async () => {
+  const target = { address: '8.8.8.8', family: 4 };
+  const resolve = vi.fn(async (host: string) => [host === 'fixture.com' ? publicAddress : target]);
+  const read = vi.fn(async (url: URL) => url.hostname === 'fixture.com'
+    ? { location: 'https://official.com/welcome' }
+    : url.pathname === '/welcome' ? '<p>Company number 00000123</p>' : null);
+  const result = await collectResearchEvidence(identitySubject, { resolve, read });
+  expect(result.verifiedWebsite).toBe('https://official.com');
+  expect(resolve.mock.calls).toEqual([['fixture.com'], ['official.com']]);
+  expect(read).toHaveBeenCalledWith(new URL('https://official.com/welcome'), target, expect.any(AbortSignal));
+});

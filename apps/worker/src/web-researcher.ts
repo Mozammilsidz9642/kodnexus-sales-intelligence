@@ -1,5 +1,4 @@
 import { lookup } from 'node:dns/promises';
-import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP } from 'node:net';
 import { load } from 'cheerio';
@@ -17,10 +16,16 @@ const globalV6 = new BlockList();
 globalV6.addSubnet('2000::', 3, 'ipv6');
 const paths = ['/', '/about', '/services', '/contact', '/careers', '/team'];
 const maxPageBytes = 256_000;
+const excludedHosts = [
+  'gov.uk', 'linkedin.com', 'facebook.com', 'x.com', 'twitter.com', 'instagram.com', 'youtube.com',
+  'crunchbase.com', 'endole.co.uk', 'companycheck.co.uk', 'duedil.com', 'opencorporates.com',
+  'yelp.co.uk', 'yelp.com', 'yell.com', 'companieshouse.co.uk', 'companieshouse.com', 'northdata.com',
+];
 
 type Address = { address: string; family: number };
 type Resolve = (hostname: string) => Promise<Address[]>;
-type ReadPage = (url: URL, address: Address, signal: AbortSignal) => Promise<string | null>;
+type ReadPage = (url: URL, address: Address, signal: AbortSignal) => Promise<string | { location: string } | null>;
+type WebsitePage = { url: URL; html: string };
 export type Evidence = { id: string; kind: 'registry' | 'website'; url: string; excerpt: string };
 type PublicContact = { email?: string; name?: string; designation?: string; source: string };
 export type EvidenceReport = {
@@ -39,11 +44,12 @@ function publicAddress({ address, family }: Address): boolean {
     family === 6 && isIP(address) === 6 && globalV6.check(address, 'ipv6') && !blocked.check(address, 'ipv6');
 }
 
-function publicSite(raw: string): URL {
+export function publicSite(raw: string): URL {
   const url = new URL(raw);
   const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port ||
-    /(^|\.)(localhost|local|internal|home|lan|test|example|invalid|onion)$/.test(host) || (!isIP(host) && !host.includes('.'))) {
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || isIP(host) || !host.includes('.') ||
+    /(^|\.)(localhost|local|internal|home|lan|test|example|invalid|onion)$/.test(host) ||
+    excludedHosts.some((domain) => host === domain || host.endsWith(`.${domain}`))) {
     throw new Error('Unsupported public website URL');
   }
   return new URL(url.origin);
@@ -71,13 +77,17 @@ async function pinnedAddress(url: URL, resolve: Resolve, signal: AbortSignal): P
 }
 
 const readPinnedPage: ReadPage = (url, address, signal) => new Promise((resolve, reject) => {
-  const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
-  const request = send(url, {
+  const request = httpsRequest(url, {
     signal, agent: false, family: address.family,
     lookup: (_hostname, options, callback) => options.all
       ? callback(null, [address]) : callback(null, address.address, address.family),
     headers: { Accept: 'text/html', 'Accept-Encoding': 'identity', 'User-Agent': 'KodnexusResearch/1.0' },
   }, (response) => {
+    if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0) && response.headers.location) {
+      response.destroy();
+      resolve({ location: response.headers.location });
+      return;
+    }
     const contentType = String(response.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
     if (response.statusCode !== 200 || contentType !== 'text/html' ||
       (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity') ||
@@ -129,23 +139,67 @@ function registryEvidence(subject: ResearchSubject): Evidence[] {
 
 const roleMailbox = /^(info|contact|hello|enquiries|inquiries|office|sales|business|partnerships|press|support|team)([.+-][a-z0-9]+)?$/i;
 
-function collectContacts(pages: { url: URL; html: string }[], subject: ResearchSubject): Pick<EvidenceReport, 'verifiedWebsite' | 'contacts'> {
-  const registry = subject.registry.find((record) => typeof record.external_id === 'string' && /^[A-Z0-9]{1,16}$/.test(record.external_id));
+function visibleHtml(html: string) {
+  const $ = load(html);
+  $('script, style, noscript, template, iframe, [hidden], [aria-hidden="true"]').remove();
+  return $;
+}
+
+function identityText(value: unknown) {
+  return typeof value === 'string' ? value.normalize('NFKC').toLowerCase()
+    .replace(/\blimited liability partnership\b/g, 'llp').replace(/\blimited\b/g, 'ltd')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim() : '';
+}
+
+function hasPhrase(page: string, phrase: string) {
+  return phrase.length >= 3 && ` ${page} `.includes(` ${phrase} `);
+}
+
+function directorNames(metadata: { officers?: unknown } | undefined) {
+  if (!Array.isArray(metadata?.officers)) return [];
+  return metadata.officers.slice(0, 25).flatMap((officer) => {
+    if (!officer || typeof officer !== 'object' || officer.officer_role !== 'director' ||
+      officer.resigned_on || typeof officer.name !== 'string') return [];
+    const name = officer.name.replace(/^([^,]+),\s*(.+)$/, '$2 $1').replace(/\s+/g, ' ').trim();
+    return name.length >= 5 && name.length <= 120 && /^[\p{L}\p{M} .'’-]+$/u.test(name) && name.includes(' ') ? [name] : [];
+  });
+}
+
+function collectContacts(pages: WebsitePage[], subject: ResearchSubject): Pick<EvidenceReport, 'verifiedWebsite' | 'contacts'> {
+  const registry = subject.registry.find((record): record is typeof record & { external_id: string } =>
+    typeof record.external_id === 'string' && /^[A-Z0-9]{1,16}$/.test(record.external_id));
   const origin = pages[0]?.url;
   if (!registry || !origin || origin.protocol !== 'https:') return {};
-  const registration = new RegExp(`\\b(?:company|registration)\\s*(?:registration\\s*)?(?:number|no\\.?|#)\\s*:?\\s*${registry.external_id}\\b`, 'i');
-  const official = pages.some(({ html }) => {
-    const $ = load(html);
-    $('script, style, noscript, template, iframe, [hidden], [aria-hidden="true"]').remove();
-    return registration.test($('body').text().replace(/\s+/g, ' '));
+  const metadata = registry.metadata_json as { officers?: unknown; registeredOffice?: unknown; registeredOfficeAddress?: unknown; postcode?: unknown } | undefined;
+  const directors = directorNames(metadata);
+  const office = (metadata?.registeredOfficeAddress ?? metadata?.registeredOffice) as Record<string, unknown> | undefined;
+  const address = [office?.address_line_1, office?.addressLine1].map(identityText).filter((line) => /\d/.test(line));
+  const locality = [office?.locality, subject.city].map(identityText);
+  const postcode = identityText(office?.postal_code ?? office?.postcode ?? metadata?.postcode).replace(/ /g, '');
+  const legalName = identityText(subject.companyName);
+  const identityPages = pages.map(({ html }) => {
+    const $ = visibleHtml(html);
+    $('p, div, li, br, section, footer, h1, h2, h3').append(' ');
+    return $('body').text().replace(/\s+/g, ' ');
   });
+  const registrationNumbers = identityPages.flatMap((page) => [...page.matchAll(
+    /\b(?:company\s+(?:registration\s+)?(?:number|no\.?|#)|registration\s+(?:number|no\.?|#))\s*:?\s*([A-Z0-9]{1,16})(?![A-Z0-9-])/gi,
+  )].map((match) => match[1]?.toUpperCase()).filter((value) => value === registry.external_id || /\d/.test(value ?? '')));
+  const official = registrationNumbers.length > 0
+    ? registrationNumbers.every((number) => number === registry.external_id)
+    : identityPages.some((body) => {
+      const page = identityText(body);
+      const publishedPostcodes = body.match(/\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/gi) ?? [];
+      const locationMatches = [...locality, ...address].some((value) => hasPhrase(page, value)) ||
+        (postcode && publishedPostcodes.some((value) => identityText(value).replace(/ /g, '') === postcode));
+      return hasPhrase(page, legalName) && (locationMatches || directors.some((name) => hasPhrase(page, identityText(name))));
+    });
   if (!official) return {};
 
   const domain = origin.hostname.replace(/^www\./, '');
   const contacts = new Map<string, PublicContact>();
   for (const { url, html } of pages) {
-    const $ = load(html);
-    $('script, style, noscript, template, iframe, [hidden], [aria-hidden="true"]').remove();
+    const $ = visibleHtml(html);
     const visible = $('body').text();
     const published = [...visible.matchAll(/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi)].map(([email]) => email);
     const mailLinks = $('a[href^="mailto:" i]').toArray()
@@ -156,14 +210,8 @@ function collectContacts(pages: { url: URL; html: string }[], subject: ResearchS
       if (!local || !host || extra !== undefined || !roleMailbox.test(local) || host !== domain || contacts.has(email)) continue;
       contacts.set(email, { email, source: url.href });
     }
-    const metadata = registry.metadata_json as { officers?: unknown } | undefined;
-    if (Array.isArray(metadata?.officers)) {
-      for (const officer of metadata.officers.slice(0, 30)) {
-        if (!officer || typeof officer !== 'object' || officer.officer_role !== 'director' ||
-          officer.resigned_on || typeof officer.name !== 'string') continue;
-        const name = officer.name.replace(/^([^,]+),\s*(.+)$/, '$2 $1').replace(/\s+/g, ' ').trim();
-        if (name.length < 5 || name.length > 120 || !/^[\p{L}\p{M} .'’-]+$/u.test(name) ||
-          !visible.replace(/\s+/g, ' ').toLowerCase().includes(name.toLowerCase())) continue;
+    for (const name of directors) {
+      if (hasPhrase(identityText(visible), identityText(name))) {
         contacts.set(name.toLowerCase(), { name, designation: 'Director', source: url.href });
       }
     }
@@ -172,7 +220,7 @@ function collectContacts(pages: { url: URL; html: string }[], subject: ResearchS
 }
 
 export async function collectResearchEvidence(subject: ResearchSubject, dependencies: {
-  resolve?: Resolve; read?: ReadPage;
+  resolve?: Resolve; read?: ReadPage; signal?: AbortSignal;
 } = {}): Promise<EvidenceReport> {
   const registry = registryEvidence(subject);
   const registryWebsite = subject.registry.map(({ metadata_json }) =>
@@ -182,15 +230,37 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
   const fetched: { url: URL; html: string }[] = [];
   if (website) {
     try {
-      const origin = publicSite(website);
-      const signal = AbortSignal.timeout(10_000);
-      const address = await pinnedAddress(origin, dependencies.resolve ?? ((host) => lookup(host, { all: true })), signal);
+      const read = dependencies.read ?? readPinnedPage;
+      const resolve = dependencies.resolve ?? ((host: string) => lookup(host, { all: true }));
+      const timeout = AbortSignal.timeout(10_000);
+      const signal = dependencies.signal ? AbortSignal.any([dependencies.signal, timeout]) : timeout;
+      const pins = new Map<string, Promise<Address>>();
+      async function fetchPage(start: URL, fixedOrigin?: string): Promise<{ url: URL; page?: WebsitePage }> {
+        let url = start;
+        for (let redirects = 0; redirects <= 2; redirects++) {
+          signal.throwIfAborted();
+          const target = publicSite(url.href);
+          if (fixedOrigin && target.origin !== fixedOrigin) throw new Error('Website page redirected off-origin');
+          let pin = pins.get(target.origin);
+          if (!pin) {
+            pin = pinnedAddress(target, resolve, signal);
+            pins.set(target.origin, pin);
+          }
+          const result = await read(url, await pin, signal);
+          if (result === null) return { url };
+          if (typeof result === 'string') return Buffer.byteLength(result) <= maxPageBytes ? { url, page: { url, html: result } } : { url };
+          url = new URL(result.location, url);
+        }
+        throw new Error('Too many website redirects');
+      }
+      const home = await fetchPage(publicSite(website));
+      const origin = publicSite(home.url.href);
       const results = await Promise.all(paths.map(async (path, index): Promise<Evidence | null> => {
         try {
-          const url = new URL(path, origin);
-          const html = await (dependencies.read ?? readPinnedPage)(url, address, signal);
-          if (!html || Buffer.byteLength(html) > maxPageBytes) return null;
-          fetched[index] = { url, html };
+          const result = path === '/' ? home : await fetchPage(new URL(path, origin), origin.origin);
+          if (!result.page) return null;
+          const { url, html } = result.page;
+          fetched[index] = result.page;
           const $ = load(html);
           $('script, style, noscript, template, svg, iframe, form, nav, footer, [hidden], [aria-hidden="true"], a[href^="mailto:"], a[href^="tel:"]').remove();
           const body = $('main').first().length ? $('main').first() : $('body');

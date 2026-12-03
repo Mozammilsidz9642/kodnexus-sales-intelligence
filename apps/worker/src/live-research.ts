@@ -4,6 +4,7 @@ import { buildResearchPrompt, completeResearch, ResearchProviderError, type Prov
 import { StaleLease, type Rpc } from './live-discovery.js';
 import { collectResearchEvidence } from './web-researcher.js';
 import { companiesHouseIndustryCodes, DiscoveryError, fetchCompaniesHouseOfficers, retryAfterSeconds } from './companies-house.js';
+import { discoverOfficialWebsite } from './website-discovery.js';
 
 const claimSchema = z.object({
   jobId: z.uuid(), leaseToken: z.uuid(), companyName: z.string(), registry: z.array(z.record(z.string(), z.unknown())).max(3),
@@ -16,6 +17,7 @@ const after = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOSt
 export async function runLiveResearch(workspaceId: string, limit: number, providers: readonly ProviderConfig[], dependencies: {
   rpc: Rpc; collect?: typeof collectResearchEvidence; complete?: typeof completeResearch;
   registryKey?: string; officers?: typeof fetchCompaniesHouseOfficers;
+  websiteDiscovery?: { apiKey?: string; fetcher?: typeof fetch };
 }) {
   const { rpc, collect = collectResearchEvidence, complete = completeResearch, registryKey,
     officers: fetchOfficers = fetchCompaniesHouseOfficers } = dependencies;
@@ -74,7 +76,11 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
           }
         }
       }
-      const evidence = await collect(subject);
+      const hasWebsite = subject.websiteUrl || subject.normalizedDomain;
+      const discovered = !hasWebsite && dependencies.websiteDiscovery ? await discoverOfficialWebsite(subject, lease, {
+        ...dependencies.websiteDiscovery, rpc, collect,
+      }) : undefined;
+      const evidence = discovered ?? await collect(subject);
       if (!evidence.sources.length) {
         await release({ reason: 'no_evidence', at: null });
         continue;
