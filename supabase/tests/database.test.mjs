@@ -44,7 +44,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0017', async (t) => {
+test('Supabase database migrations 0001–0018', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -60,6 +60,7 @@ test('Supabase database migrations 0001–0017', async (t) => {
   await applySql(db, '../migrations/0015_team_invitation_otp.sql');
   await applySql(db, '../migrations/0016_workflow_automation_upgrade.sql');
   await applySql(db, '../migrations/0017_website_discovery_cache.sql');
+  await applySql(db, '../migrations/0018_contact_provenance_enrichment.sql');
   const { rows: [workspaceA, workspaceB] } = await db.query('select * from fixture_ids order by label');
 
   await t.test('OTP acceptance binds a verified invite and a revoked token loses RLS access immediately', async () => {
@@ -904,6 +905,56 @@ test('Supabase database migrations 0001–0017', async (t) => {
     assert.ok(contacts.every((contact) => contact.mailbox_confirmed === false && contact.source_ref.startsWith(website)));
     const { rows: [review] } = await db.query('select subscriber_type,basis,reviewed_by from public.outreach_recipient_reviews where lead_id = $1', [lead.id]);
     assert.deepEqual(review, { subscriber_type: 'unknown', basis: 'blocked', reviewed_by: null });
+    assert.equal((await db.query('select legal_eligibility from public.leads where id = $1', [lead.id])).rows[0].legal_eligibility, 'Unknown');
+  });
+
+  await t.test('enriched research stores exact public provenance and keeps recipients blocked', async () => {
+    const { workspace_id: scope, campaign_id: campaign, user_id: actor } = workspaceB;
+    const site = 'https://enrichment.example.test';
+    const { rows: [lead] } = await db.query(`insert into public.leads (workspace_id,campaign_id,company_name,country)
+      values ($1,$2,'Enrichment fixture','United Kingdom') returning id`, [scope, campaign]);
+    await db.query(`insert into public.lead_source_records (workspace_id,lead_id,provider_key,external_id)
+      values ($1,$2,'companies_house','00180001')`, [scope, lead.id]);
+    const provenance = {
+      source: `${site}/contact-us`, excerpt: 'mailto:jane.fixture@enrichment.example.test',
+      retrievedAt: '2026-12-04T06:00:00.000Z', contactCategory: 'named_professional', verificationStatus: 'public_source_unverified',
+    };
+    const named = { ...provenance, name: 'Jane Fixture', designation: 'Director', email: 'jane.fixture@enrichment.example.test' };
+    const evidence = { coverage: 'website_and_registry', sources: [{ url: site }], workflow: { website: site, contacts: [
+      named,
+      { ...provenance, contactCategory: 'generic_business', email: 'studio@enrichment.example.test', excerpt: 'studio@enrichment.example.test' },
+      { ...provenance, source: `${site}/team`, excerpt: 'Taylor Fixture, CTO', name: 'Taylor Fixture', designation: 'CTO' },
+      { ...named, email: 'privacy@enrichment.example.test' },
+      { ...named, email: 'legal@enrichment.example.test' },
+      { ...named, email: 'jane.fixture@other.example.test' },
+      { ...named, email: 'unrelated@enrichment.example.test', source: `${site}.evil.com/contact` },
+    ] } };
+    const result = { summary: 'Fixture', painPoints: [], techStackSignals: [], buyingTriggers: [], recommendedAngle: 'Fixture',
+      targetPersonas: [], opportunityScore: 80, confidenceScore: 70, serviceFitScore: 75 };
+
+    async function persist() {
+      await asAuthenticated(db, actor, (tx) => tx.query('select public.enqueue_research_job($1,$2)', [scope, lead.id]));
+      await db.transaction(async (tx) => {
+        await tx.exec('set local role service_role');
+        const { rows: [{ result: job }] } = await tx.query('select public.claim_research_work($1) as result', [scope]);
+        assert.equal(job.leadId, lead.id);
+        const lease = [scope, job.jobId, job.leaseToken];
+        await tx.query("select public.reserve_research_quota($1,$2,$3,'gemini',200)", lease);
+        assert.equal((await tx.query("select public.persist_research_result($1,$2,$3,'gemini','fixture',$4,$5) as result",
+          [...lease, result, evidence])).rows[0].result.state, 'completed');
+      });
+    }
+    await persist();
+    await persist();
+
+    const { rows: contacts } = await db.query(`select email,full_name,source_ref,verification_status,mailbox_confirmed,mx_valid,
+      public_source_evidence from public.lead_contacts where lead_id = $1 order by email`, [lead.id]);
+    assert.deepEqual(contacts.map(({ email }) => email), ['jane.fixture@enrichment.example.test', 'studio@enrichment.example.test', null]);
+    assert.deepEqual(contacts[0], { email: named.email, full_name: named.name, source_ref: provenance.source,
+      verification_status: provenance.verificationStatus, mailbox_confirmed: false, mx_valid: null, public_source_evidence: provenance });
+    assert.equal(contacts[2].full_name, 'Taylor Fixture');
+    const { rows: reviews } = await db.query('select basis,reviewed_by from public.outreach_recipient_reviews where lead_id = $1', [lead.id]);
+    assert.deepEqual(reviews, [{ basis: 'blocked', reviewed_by: null }, { basis: 'blocked', reviewed_by: null }]);
     assert.equal((await db.query('select legal_eligibility from public.leads where id = $1', [lead.id])).rows[0].legal_eligibility, 'Unknown');
   });
 
