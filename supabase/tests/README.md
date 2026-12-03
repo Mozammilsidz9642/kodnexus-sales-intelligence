@@ -7,9 +7,11 @@ npm ci
 npm run test:db
 ```
 
-Each run starts a fresh in-memory PostgreSQL database with PGlite, installs a minimal Supabase Auth shim, and applies migrations `0001` through `0010` in order. The suite uses synthetic fixtures and runs locally without Docker, a Supabase project, or database credentials. The database is discarded when the suite finishes. [PGlite API reference](https://pglite.dev/docs/api)
+Each run starts a fresh in-memory PostgreSQL database with PGlite and installs a minimal Supabase Auth shim. It applies migrations `0001` through `0011`, loads synthetic legacy fixtures, then applies `0012` through `0015`. The fixture placement exercises the upgrade path before the stricter outreach guards. The suite runs locally without Docker, a Supabase project, or database credentials. The database is discarded when the suite finishes. [PGlite API reference](https://pglite.dev/docs/api)
 
-The tests check authenticated read isolation, cross-workspace writes and foreign keys, duplicate lead domains and dispatch keys, and the India exclusion, campaign status, and legal eligibility defaults. They also check provisioning, live mutation audits, discovery validation, draft approval invalidation, and queue guards. Worker coverage includes exclusive claims, expired-lease recovery and stale-token fencing, manual pauses, shared credential pacing, retry exhaustion, provenance isolation, and idempotent imports. Node's test runner reports each check and exits with a nonzero status on failure.
+The tests check authenticated read isolation, cross-workspace writes and foreign keys, duplicate lead domains and dispatch keys, and the India exclusion, campaign status, and legal eligibility defaults. They also cover onboarding, audits, approval invalidation, queue guards, delivery limits, suppression, scheduler recovery, and access revocation with an existing identity. Worker tests exercise claims, lease fencing, manual pauses, pacing, quota recovery, and idempotent imports. Node's test runner reports each check and exits with a nonzero status on failure.
+
+The Auth shim supplies test roles and user identity for database assertions. Hosted OTP delivery and live grants still need the [Supabase Free readiness checks](../../docs/deployment/database-migrations.md).
 
 For an independent two-session lock test, install `embedded-postgres` in a temporary directory and pass its module path to the test. It starts a disposable PostgreSQL cluster and verifies `SKIP LOCKED` while the winning transaction still holds the row.
 

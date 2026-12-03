@@ -8,27 +8,20 @@ Internal AI-assisted business development, automatic lead discovery, company res
 
 ## Run workspace onboarding locally
 
-Use the root `.env` and the names in [`.env.example`](.env.example). Apply migrations `0001`–`0009` in order for live onboarding and pipeline persistence. After `npm ci`, launch the API and web app in separate terminals.
+Use the root `.env` and the names in [`.env.example`](.env.example). For a live Supabase backend, follow the [database setup guide](docs/deployment/database-migrations.md) to verify migrations `0001`–`0015`. After `npm ci`, launch the API and web app in separate terminals.
 
 ```sh
 npm --workspace=@kodnexus/api run dev
 npm --workspace=@kodnexus/web run dev
 ```
 
-Open the URL printed by Vite. Its development proxy forwards `/api/v1` to the local API. A deployed web app needs equivalent same-origin routing to the API. With no browser Supabase configuration the app opens in local preview. A configured app also offers **Continue in Local Preview** on the sign-in screen.
+Open the URL printed by Vite. Its development proxy forwards `/api/v1` to the local API. For the hosted equivalent, see the [Cloudflare Pages and Render Free deployment settings](docs/deployment/deployment-readiness.md#cloudflare-pages-setup). With no browser Supabase configuration the app opens in local preview. A configured app also offers **Continue in Local Preview** on the sign-in screen.
 
 In the signed-in workspace, discovery uses the saved ICP, active offering, and enabled sources for an active campaign. Review Stage A in CRM before creating an outreach draft, then review Stage B against the saved draft before queuing it. These screens persist job and queue requests in Supabase. Message delivery requires a separate worker integration.
 
 ### Team invitations by email
 
-Apply [migration 0015](supabase/migrations/0015_team_invitation_otp.sql) after `0014`. In Supabase Auth, enable the email provider and email confirmations, allow new users to sign up for first-time invitees, and set **Site URL** to the deployed web origin. Customize the **Magic Link** email template to show the code and point to the verification screen. For example:
-
-```html
-<p>Your Kodnexus sign-in code is <strong>{{ .Token }}</strong>.</p>
-<p><a href="{{ .SiteURL }}/?invite=1">Open Kodnexus to verify your email</a></p>
-```
-
-Supabase’s default mailer is restricted to project team addresses. Configure an authorized custom SMTP sender in **Supabase Auth** for teammates outside that list. This mailer sends sign-in codes independently of the outreach worker. See the [official email template guide](https://supabase.com/docs/guides/auth/auth-email-templates) and [custom SMTP setup](https://supabase.com/docs/guides/auth/auth-smtp).
+Apply [migration 0015](supabase/migrations/0015_team_invitation_otp.sql) after `0014`. Follow the [hosted Auth checklist](docs/deployment/hosted-auth.md) for the Pages Site URL, OTP settings, **Magic Link** and **Confirm signup** templates, and Supabase Auth SMTP for external invitees.
 
 In **Team & Audit**, invite a test teammate and check that the member stays **Invited** until they enter the code. Use **Resend code** if the provider rejects or expires the first code. Then deactivate or remove the teammate and confirm that their existing session loses access to this workspace and that the action appears in the Audit Log. Access to other workspaces follows their own memberships.
 
@@ -99,6 +92,8 @@ A delivery reserves daily capacity before the provider call. Check the provider 
 
 ## Run the worker scheduler
 
+Use the [Plan 1 local worker runbook](docs/deployment/local-workers.md) for the environment settings, single-task commands, and delivery safeguards.
+
 Apply [migration 0014](supabase/migrations/0014_worker_scheduler.sql) after `0013`. On the live **Overview → Worker status** panel, expand **Show schedules** to view last start, last finish, next due time, and the last failure. Founders and Admins can set an interval of 5–1,440 minutes and enable or disable each schedule. Defaults are five minutes for discovery and research and ten minutes for drafting and delivery recovery.
 
 ```powershell
@@ -107,7 +102,7 @@ npm --workspace=@kodnexus/worker run run:scheduler -- --live --workspace WORKSPA
 npm --workspace=@kodnexus/worker run run:scheduler -- --live --workspace WORKSPACE_UUID
 ```
 
-Omitting `--live` uses dry run. In live mode, `--once` runs one due-work pass for an external timer, while the daemon checks due times every 30 seconds. Both use the existing Supabase and provider credentials; no extra service is required. Existing `run:batch`, `run:research`, `run:draft`, and `run:send` commands remain available and share the scheduler's workspace/worker lease. Apply `0014` before using these updated live commands. No hosted schedule is enabled by this change.
+Omitting `--live` uses dry run. In live mode, `--once` runs one due-work pass. Continuous mode waits 30 seconds between passes. Both use the existing Supabase and provider credentials. The individual worker commands share the scheduler's workspace and task leases. Keep the scheduler local for Plan 1.
 
 Discovery drains queued work and can seed a UK Companies House job for an eligible active campaign at most once per UTC day. Research picks up eligible leads and existing research requests. Drafting processes human-queued requests that already pass Stage A and recipient checks. Scheduled delivery only reconciles abandoned attempts. Actual sending remains a separate, explicit manual command. Worker and job state survives process restarts, and consecutive scheduler failures back off exponentially. Provider job cooldowns and quota resets stay in the existing database-backed queues.
 

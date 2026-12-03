@@ -2,26 +2,86 @@
 
 ## Free-tier target
 
-Deploy the static `apps/web` build to Cloudflare Pages and the lightweight Hono `apps/api` to Cloudflare Workers. Keep discovery, research, and other long-running batches in the separate Node.js `apps/worker`. Verify the target account’s Pages build allowance and Workers request, CPU, and subrequest limits against a staging run. Zero spend is a target and depends on the account, actual traffic, and provider usage. [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+Deploy the static `apps/web` build to Cloudflare Pages and the Hono `apps/api` to a Render Free web service for internal development and testing. Run the separate Node.js `apps/worker` locally. Let Render sleep normally and keep automatic live email dispatch disabled. Pages charges static and Functions traffic according to their respective allowances. [Pages Functions pricing](https://developers.cloudflare.com/pages/functions/pricing/) · [Render Free limits](https://render.com/docs/free)
 
-Use Supabase PostgreSQL for workspace data and job checkpoints, Supabase Auth for identity, and RLS for workspace isolation. Verify Auth email limits and delivery, storage and egress headroom, connection pooling, inactivity pauses, and a tested backup and restore procedure. Apply migrations `0001`–`0006` in order to staging and verify workspace isolation with two real Auth test users. Wire the API’s trusted actor resolver to verified identity and active workspace membership before exposing live workspace routes. [Supabase pricing](https://supabase.com/pricing) · [Auth rate limits](https://supabase.com/docs/guides/auth/rate-limits) · [Project pausing](https://supabase.com/docs/guides/platform/free-project-pausing)
+Use Supabase PostgreSQL for workspace data and job checkpoints, Supabase Auth for identity, and RLS for workspace isolation. Check the existing project's migration history before applying any pending SQL. Use two internal Auth test users to verify workspace isolation. Configure the Pages Site URL and both OTP-capable email templates before sending test invitations. [Database readiness and migration steps](database-migrations.md) · [Supabase pricing](https://supabase.com/pricing) · [Hosted Auth checklist](hosted-auth.md)
 
-## Environment variables
+Use the [Plan 1 deployment smoke test](plan-1-smoke-test.md) for the final commit review and hosted verification, including OTP, role enforcement, revocation, Render wake-up, and the local scheduler.
 
-The current web build, API tests, embedded database tests, and worker dry run require no live credentials. The names below describe the intended live integration settings. Provider credentials are required only for the corresponding approved adapter. The frontend currently reads no deployment variables. If direct browser Auth is wired later, expose only the Supabase project URL and a publishable client key in browser configuration. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys) · [Environment template](../../.env.example)
+## Cloudflare Pages setup
 
-| Variable | Component | Role |
+Connect the repository to a Pages project. Use the repository root so Pages discovers the root [Functions directory](../../functions/api/v1), and keep the build output under `apps/web`.
+
+| Pages setting | Value |
+| --- | --- |
+| Production branch | `main` |
+| Framework preset | None |
+| Root directory | Repository root (leave blank) |
+| Build command | `npm ci --include=dev --no-audit --no-fund && npm --workspace=@kodnexus/web run build` |
+| Build output directory | `apps/web/dist` |
+| Functions compatibility date | `2024-11-11` or later for uncached API subrequests |
+
+In **Workers & Pages → your Pages project → Settings → Variables and Secrets**, set these variables in Production and in any Preview environment where you want live access. Save and redeploy after changing values. [Build settings](https://developers.cloudflare.com/pages/configuration/build-configuration/) · [Pages environment bindings](https://developers.cloudflare.com/pages/functions/bindings/#environment-variables) · [Cache compatibility flag](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#enable-cache-no-store-http-standard-api)
+
+| Variable | Value |
+| --- | --- |
+| `NODE_VERSION` | `24.18.0` |
+| `SKIP_DEPENDENCY_INSTALL` | `1` so the build command runs the lockfile install |
+| `VITE_SUPABASE_URL` | Public project URL for the same Supabase project as the Render API |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | Public Supabase publishable key. Use `VITE_SUPABASE_ANON_KEY` instead if using the legacy anon key |
+| `RENDER_API_ORIGIN` | The Render web service HTTPS origin, for example `https://your-api.onrender.com`. Use the base origin without `/api/v1`, another path, query parameters, or credentials |
+
+`RENDER_API_ORIGIN` is a Pages Function binding. Browser API requests stay on the Pages origin. The function forwards API methods, query strings, raw request bodies, bearer tokens, workspace headers, and webhook signature headers to the configured destination. API responses are uncached. Vite copies [`_routes.json`](../../apps/web/public/_routes.json) to the build output and Pages uses it to invoke functions only for `/api/v1` and `/api/v1/*`. [Pages routing](https://developers.cloudflare.com/pages/functions/routing/#create-a-_routesjson-file)
+
+Use same-origin requests through Pages for browser access. The Render API leaves cross-origin browser CORS disabled. The proxy forwards only the headers needed by the API and keeps response metadata such as `WWW-Authenticate` and `Retry-After`. It drops upstream CORS, cookie, and CDN cache overrides. Render still verifies Supabase identity and workspace access and validates webhook signatures. [Proxy implementation](../../functions/api/v1/%5B%5Bpath%5D%5D.ts) · [API role checks](../../apps/api/src/middleware/role-context.ts)
+
+## Render Free API
+
+In Render, choose **New → Web Service**, connect this repository, and use the Free instance for development and testing. [Render web services](https://render.com/docs/web-services) · [Render Free limits](https://render.com/docs/free)
+
+| Render setting | Value |
+| --- | --- |
+| Branch | `main` |
+| Language or runtime | Node |
+| Instance type | Free |
+| Root directory | Repository root (leave blank) |
+| Build command | `npm ci --include=dev --no-audit --no-fund && npm --workspace=@kodnexus/api run typecheck` |
+| Start command | `npm --workspace=@kodnexus/api start` |
+| Health Check Path | `/health` under Advanced |
+
+The build includes dev dependencies because the API runs TypeScript with `tsx`. The start script binds to `0.0.0.0` and reads Render’s injected `PORT`, with `10000` as the fallback. Local `npm --workspace=@kodnexus/api run dev` uses `127.0.0.1:3001` for Vite. Built-in Render health checks use the process-only `/health` endpoint. Free services sleep after 15 minutes without inbound traffic and can take about a minute to wake on a normal request. Do not add pings or schedules to keep the service awake. [API listener](../../apps/api/src/server.ts) · [API health routes](../../apps/api/src/routes/health.ts) · [Render port binding](https://render.com/docs/web-services#port-binding) · [Render health checks](https://render.com/docs/health-checks)
+
+In the Render service dashboard, open **Environment** and set:
+
+| Variable | Value or purpose |
+| --- | --- |
+| `NODE_VERSION` | `24.18.0` |
+| `SUPABASE_URL` | Supabase project URL for the test workspace |
+| `SUPABASE_PUBLISHABLE_KEY` or `SUPABASE_ANON_KEY` | Public client key from that project. Set one |
+| `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_SECRET_KEY` | Privileged key from that project, needed for workspace creation and invite activation. Set one and keep it server-side |
+| `RESEND_WEBHOOK_SECRET` | Optional signing secret for the native Resend inbound webhook during approved testing |
+| `OUTREACH_WEBHOOK_SECRET` | Optional signing secret for the generic inbound relay webhook during approved testing |
+
+Set Supabase Auth SMTP in the Supabase dashboard for OTP email delivery. The API does not require the worker’s Companies House, Gemini, Groq, Resend send key, or SMTP credentials. Keep those with the authorized local worker as applicable. Keep all privileged keys and webhook secrets out of Cloudflare Pages build variables and browser code.
+
+After deploying Render, open `/health` once. Then set `RENDER_API_ORIGIN` in Pages to the Render HTTPS origin and verify `/api/v1/health` on the Pages domain. Its `supabaseConfigured` flag should be true when server credentials are present, and an unauthenticated request to `/api/v1/workspaces` should return 401. [Render Node version](https://render.com/docs/node-version) · [Team invitation setup](../../README.md#team-invitations-by-email)
+
+## Secure environment placement
+
+Treat every `VITE_*` value as public. The browser reads only the Supabase URL and public client key. Set one of the public key aliases because the legacy anon alias takes precedence if both are populated. A legacy JWT for the browser must have role `anon`. Supabase secret keys and legacy `service_role` keys bypass RLS and belong in a trusted server environment. [Vite environment variables](https://vite.dev/guide/env-and-mode.html) · [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
+
+| Where | Set or configure | Who can read it |
 | --- | --- | --- |
-| `APP_ENV` | API and worker | Identifies the runtime environment, such as development or staging. |
-| `INDIA_EXCLUDED_BY_DEFAULT` | API and worker | Supplies the default discovery geography rule. Workspace and campaign configuration determine any authorized override. |
-| `SUPABASE_URL` | API and worker | Identifies the target Supabase project for Auth and data access. |
-| `SUPABASE_ANON_KEY` | API and future browser Auth | Low-privilege project key under the repository’s existing name. Use user sessions for authenticated, RLS-scoped operations. Confirm the supported key type when wiring the client. |
-| `SUPABASE_SERVICE_ROLE_KEY` | Worker or trusted API operation | Privileged database credential only for operations that require it. It bypasses RLS, so privileged queries must enforce workspace scope explicitly. |
-| `GEMINI_API_KEY`, `GROQ_API_KEY` | Worker | Credentials for approved AI providers. |
-| `COMPANIES_HOUSE_API_KEY`, `HUNTER_API_KEY` | Worker | Credentials for approved company discovery and contact enrichment adapters. |
-| `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN` | Trusted outreach worker | Identify the OAuth app and renew access for the explicitly authorized mailbox. Keep the client secret and refresh token server-side. |
+| Cloudflare Pages build | `VITE_SUPABASE_URL` and one of `VITE_SUPABASE_PUBLISHABLE_KEY` or `VITE_SUPABASE_ANON_KEY`. Use public values from the same Supabase project as Render | Anyone who downloads the browser bundle |
+| Cloudflare Pages Function | `RENDER_API_ORIGIN` set to the Render HTTPS base origin under **Settings → Variables and Secrets**. Configure each applicable Production or Preview environment separately | The proxy reads this binding at runtime. It is a URL, so it needs no embedded credentials |
+| Render Free API | `SUPABASE_URL`, one public key (`SUPABASE_PUBLISHABLE_KEY` or `SUPABASE_ANON_KEY`), and one privileged key (`SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_SECRET_KEY`). Add `RESEND_WEBHOOK_SECRET` or `OUTREACH_WEBHOOK_SECRET` only for approved inbound webhook testing | Render server process. Normal authenticated queries use the caller’s session with RLS |
+| Local worker and scheduler | `SUPABASE_URL` and one privileged Supabase key. Add `COMPANIES_HOUSE_API_KEY` for discovery and `GEMINI_API_KEY` and/or `GROQ_API_KEY` for research and drafting. `GEMINI_RESEARCH_MODEL` and `GROQ_RESEARCH_MODEL` are optional. Pass the target workspace UUID with `--workspace` on live runs | Local worker process, through its environment or the ignored root `.env` loaded by live runs |
+| Local manual delivery | `OUTREACH_EMAIL_PROVIDER`, `OUTREACH_FROM_EMAIL`, `OUTREACH_REPLY_TO_EMAIL`, and either `RESEND_API_KEY` or `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, and `SMTP_PASS` for explicitly authorized testing | Local delivery worker. The scheduler only reconciles delivery status, and automatic live sending stays disabled |
+| Supabase Free project dashboard | In Auth, enable email and confirmations, allow new signups for first-time invitees, set **Site URL** to the test Pages URL, and use the OTP **Magic Link** template. Configure custom SMTP host, port, username, password, and sender there if inviting outside the Supabase project team | Supabase Auth sends invitation codes. Its SMTP settings stay in Supabase |
 
-Use separate staging and production settings. Store credentials in server-side secret stores and keep them out of Pages build variables, frontend bundles, logs, and checkpoints. OpenStreetMap/Overpass has no environment-variable contract in the current repo. Verify the selected service and its access requirements before wiring an adapter.
+Keep actual credentials out of the repository, static output, build logs, and browser bundles. Only the listed public values belong under `VITE_*`, including in local Vite mode-specific files. Use the tracked [`.env.example`](../../.env.example) as a reference and copy only the variables assigned to each environment in the table. The root `.env` and mode-specific env files stay Git-ignored. [Cloudflare bindings](https://developers.cloudflare.com/pages/functions/bindings/#environment-variables) · [Supabase SMTP](https://supabase.com/docs/guides/auth/auth-smtp) · [OTP template setup](../../README.md#team-invitations-by-email)
+
+Launch the local scheduler in dry-run mode with `npm --workspace=@kodnexus/worker run run:scheduler -- --dry-run`. That path takes no workspace UUID and needs no credentials. For approved live work, use the [Plan 1 local worker runbook](local-workers.md). A workspace UUID scopes the run and does not grant access by itself.
 
 ## Manual gates for live providers
 

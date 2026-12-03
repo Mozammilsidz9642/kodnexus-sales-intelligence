@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx src/server.ts",
+    "start": "tsx src/server.ts --public",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

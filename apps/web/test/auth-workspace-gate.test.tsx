@@ -113,6 +113,41 @@ describe('workspace authentication gate', () => {
     expect(fetchWorkspaces).not.toHaveBeenCalled();
   });
 
+  it.each([200, 503])('recovers the signed-in workspace after a wake-up response with HTTP %i', async (status) => {
+    configure();
+    onAuthStateChange.mockImplementation((callback) => {
+      callback('INITIAL_SESSION', session);
+      return { data: { subscription: { unsubscribe } } };
+    });
+    fetchWorkspaces.mockResolvedValueOnce(new Response('<html>Service waking up</html>', {
+      status, headers: { 'content-type': 'text/html' },
+    }));
+    fetchWorkspaces.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/workspaces') return Response.json({ workspaces: [{
+        workspace, membership: { id: actorId, workspaceId, userId: actorId, status: 'active', role: 'Viewer' },
+      }] });
+      return Response.json({ data: url.endsWith('/worker-schedules') ? { schedules: [] } : {} });
+    });
+
+    await render();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Could not load your workspaces.');
+    expect(container.querySelector('.workspace-shell')).toBeNull();
+    expect(fetchWorkspaces).toHaveBeenCalledTimes(1);
+
+    const retry = Array.from(container.querySelectorAll('button')).find((button) => button.textContent === 'Try again');
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+
+    expect(container.querySelector('h1')?.textContent).toBe(workspace.name);
+    expect(container.textContent).toContain('Signed in as Viewer');
+    expect(signInWithPassword).not.toHaveBeenCalled();
+    const workspaceRequests = fetchWorkspaces.mock.calls.filter(([url]) => url === '/api/v1/workspaces');
+    expect(workspaceRequests.map(([, init]) => [init.method ?? 'GET', init.headers.get('Authorization')])).toEqual([
+      ['GET', 'Bearer fixture-session-token'],
+      ['GET', 'Bearer fixture-session-token'],
+    ]);
+  });
+
   it('signs in, creates the first workspace, and enters the shell as the verified Founder', async () => {
     configure();
     signInWithPassword.mockResolvedValue({ data: { session }, error: null });
