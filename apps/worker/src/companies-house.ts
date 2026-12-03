@@ -125,9 +125,9 @@ export async function fetchCompaniesHouseOfficers(apiKey: string, companyNumber:
   if (!Array.isArray(data.items) || data.items.length > 25) throw new DiscoveryError('invalid_provider_response');
   return data.items.flatMap((value: unknown) => {
     const officer = object(value);
-    const name = text(officer.name);
+    const name = text(officer.name)?.replace(/\s+/g, ' ');
     return name && name.length <= 120 && officer.officer_role === 'director' && !officer.resigned_on
-      ? [{ name, officer_role: 'director' }] : [];
+      ? [{ name, officer_role: 'director' as const }] : [];
   });
 }
 

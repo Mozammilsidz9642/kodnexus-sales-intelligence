@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { buildResearchPrompt, completeResearch, type ProviderConfig } from '../src/ai-research-provider.js';
-import type { Rpc } from '../src/live-discovery.js';
+import { DiscoveryError, type fetchCompaniesHouseOfficers } from '../src/companies-house.js';
+import { StaleLease, type Rpc } from '../src/live-discovery.js';
 import { runLiveResearch } from '../src/live-research.js';
-import type { EvidenceReport } from '../src/web-researcher.js';
+import { collectResearchEvidence, type EvidenceReport } from '../src/web-researcher.js';
 
 const evidence: EvidenceReport = { coverage: 'registry_only', sources: [{
   id: 'registry-1', kind: 'registry', url: 'https://find-and-update.company-information.service.gov.uk/company/00000123',
@@ -90,4 +91,81 @@ it('reserves the registry lookup separately and keeps sourced contact details ou
   expect(collect.mock.calls[0]?.[0].registry[0].metadata_json.officers).toHaveLength(1);
   expect(complete.mock.calls[0]?.[1].prompt).not.toContain('contact@fixture.com');
   expect(rpc.mock.calls[3]?.[1].evidence).toMatchObject({ workflow: { contacts: [{ email: 'contact@fixture.com' }] } });
+});
+
+const registry = { external_id: '00000123', metadata_json: { sicCodes: ['62012'], websiteUrl: null } };
+const director = { name: 'EXAMPLE, Jane', officer_role: 'director' } as const;
+
+function researchMocks(subject: Record<string, unknown>) {
+  const rpc = vi.fn<Rpc>().mockResolvedValueOnce({ ...claim, ...subject })
+    .mockImplementation(async (operation) => ({ state: operation === 'persist_research_result' ? 'completed' : 'reserved' }));
+  const officers = vi.fn<typeof fetchCompaniesHouseOfficers>().mockResolvedValue([director]);
+  const complete = vi.fn<typeof completeResearch>().mockResolvedValue({ model: 'fixture', result: modelResult });
+  return { rpc, officers, complete };
+}
+
+it.each([{}, { websiteUrl: null, normalizedDomain: null }])(
+  'enriches and persists a registry-only subject with website fields %j',
+  async (websiteFields) => {
+    const mocks = researchMocks({ ...websiteFields, registry: [{ external_id: '../invalid' }, registry] });
+    const collect = vi.fn(collectResearchEvidence);
+    await expect(runLiveResearch('scope', 1, [gemini], { ...mocks, collect, registryKey: 'fixture' }))
+      .resolves.toMatchObject({ completed: 1 });
+    expect(mocks.officers).toHaveBeenCalledExactlyOnceWith('fixture', '00000123');
+    expect(mocks.rpc.mock.calls[1]).toEqual(['reserve_research_registry_request', {
+      scope_id: 'scope', target_job_id: claim.jobId, token: claim.leaseToken, credential_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    }]);
+    expect(collect.mock.calls[0]?.[0].registry[1]?.metadata_json)
+      .toEqual({ ...registry.metadata_json, officers: [director] });
+    expect(mocks.complete.mock.calls[0]?.[1].prompt).not.toContain(director.name);
+    expect(mocks.rpc.mock.calls[3]?.[1].evidence).toMatchObject({ coverage: 'registry_only', registry: [{
+      external_id: '00000123',
+      source_url: 'https://find-and-update.company-information.service.gov.uk/company/00000123/officers',
+      metadata_json: { officers: [director] },
+    }] });
+  },
+);
+
+it.each([
+  [{ registry: [registry] }, undefined],
+  [{ registry: [{ external_id: 'lowercase' }] }, 'fixture'],
+])('skips the officer lookup without both a key and valid registry ID', async (subject, registryKey) => {
+  const mocks = researchMocks(subject);
+  await expect(runLiveResearch('scope', 1, [gemini], { ...mocks, collect: async () => evidence, registryKey }))
+    .resolves.toMatchObject({ completed: 1 });
+  expect(mocks.officers).not.toHaveBeenCalled();
+  expect(mocks.rpc.mock.calls.map(([operation]) => operation)).toEqual([
+    'claim_research_work', 'reserve_research_quota', 'persist_research_result',
+  ]);
+  expect(mocks.rpc.mock.calls[2]?.[1].evidence).not.toHaveProperty('registry');
+});
+
+it('skips the HTTP call when the registry reservation is deferred', async () => {
+  const mocks = researchMocks({ registry: [registry] });
+  mocks.rpc.mockResolvedValueOnce({ state: 'deferred' });
+  await expect(runLiveResearch('scope', 1, [gemini], { ...mocks, registryKey: 'fixture' }))
+    .resolves.toMatchObject({ completed: 1 });
+  expect(mocks.officers).not.toHaveBeenCalled();
+});
+
+it('records registry cooldown after a 429 and continues research on existing evidence', async () => {
+  const mocks = researchMocks({ registry: [registry] });
+  mocks.officers.mockRejectedValueOnce(new DiscoveryError('provider_rate_limited', 45));
+  await expect(runLiveResearch('scope', 1, [gemini], { ...mocks, registryKey: 'fixture' }))
+    .resolves.toMatchObject({ completed: 1 });
+  const [operation, args] = mocks.rpc.mock.calls[1]!;
+  expect(mocks.rpc.mock.calls[2]).toEqual([operation, { ...args, backoff_seconds: 45 }]);
+  expect(mocks.rpc.mock.calls[4]?.[1].evidence).not.toHaveProperty('registry');
+});
+
+it('defers a stale lease on registry cooldown before calling the AI provider', async () => {
+  const mocks = researchMocks({ registry: [registry] });
+  mocks.rpc.mockResolvedValueOnce({ state: 'reserved' }).mockRejectedValueOnce(new StaleLease());
+  mocks.officers.mockRejectedValueOnce(new DiscoveryError('provider_rate_limited', 45));
+  await expect(runLiveResearch('scope', 1, [gemini], { ...mocks, registryKey: 'fixture' }))
+    .resolves.toMatchObject({ deferred: 1, completed: 0 });
+  expect(mocks.complete).not.toHaveBeenCalled();
+  expect(mocks.rpc.mock.calls.map(([operation]) => operation)).toEqual([
+    'claim_research_work', 'reserve_research_registry_request', 'reserve_research_registry_request',
+  ]);
 });

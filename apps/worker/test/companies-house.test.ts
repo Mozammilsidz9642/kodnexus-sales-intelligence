@@ -47,7 +47,7 @@ describe('Companies House UK discovery', () => {
 
   it('reads a bounded officers page and retains only active director names', async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ items: [
-      { name: 'EXAMPLE, Jane', officer_role: 'director', address: { address_line_1: 'Excluded data' } },
+      { name: '  EXAMPLE,   Jane  ', officer_role: 'director', address: { address_line_1: 'Excluded data' } },
       { name: 'FORMER, Pat', officer_role: 'director', resigned_on: '2020-01-01' },
       { name: 'SECRETARY, Sam', officer_role: 'secretary' },
     ] }));
@@ -58,6 +58,14 @@ describe('Companies House UK discovery', () => {
       .toBe('https://api.company-information.service.gov.uk/company/00000123/officers?items_per_page=25');
     await expect(fetchCompaniesHouseOfficers('fixture', '../other', request)).rejects.toThrow('worker_error');
     expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('reports the officer endpoint Retry-After as a discovery backoff', async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, {
+      status: 429, headers: { 'Retry-After': '45' },
+    }));
+    await expect(fetchCompaniesHouseOfficers('fixture', '00000123', request))
+      .rejects.toMatchObject({ reason: 'provider_rate_limited', retrySeconds: 45 });
   });
 
   it('handles rate-limit, transient, malformed, and oversized responses', async () => {

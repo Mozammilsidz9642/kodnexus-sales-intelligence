@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { buildResearchPrompt, completeResearch, ResearchProviderError, type ProviderConfig } from './ai-research-provider.js';
 import { StaleLease, type Rpc } from './live-discovery.js';
 import { collectResearchEvidence } from './web-researcher.js';
-import { companiesHouseIndustryCodes, DiscoveryError, fetchCompaniesHouseOfficers } from './companies-house.js';
+import { companiesHouseIndustryCodes, DiscoveryError, fetchCompaniesHouseOfficers, retryAfterSeconds } from './companies-house.js';
 
 const claimSchema = z.object({
   jobId: z.uuid(), leaseToken: z.uuid(), companyName: z.string(), registry: z.array(z.record(z.string(), z.unknown())).max(3),
@@ -17,7 +17,8 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
   rpc: Rpc; collect?: typeof collectResearchEvidence; complete?: typeof completeResearch;
   registryKey?: string; officers?: typeof fetchCompaniesHouseOfficers;
 }) {
-  const { rpc, collect = collectResearchEvidence, complete = completeResearch } = dependencies;
+  const { rpc, collect = collectResearchEvidence, complete = completeResearch, registryKey,
+    officers: fetchOfficers = fetchCompaniesHouseOfficers } = dependencies;
   if (!Number.isInteger(limit) || limit < 1 || limit > 10 || !providers.length) throw new Error('Invalid research batch configuration');
   const summary = { claimed: 0, completed: 0, failed: 0, deferred: 0, workspacePaused: false };
 
@@ -44,19 +45,30 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
     }
 
     try {
-      const registry = subject.registry[0];
-      const metadata = registry?.metadata_json as Record<string, unknown> | undefined;
-      if (dependencies.registryKey && registry && typeof registry.external_id === 'string' &&
-        /^[A-Z0-9]{1,16}$/.test(registry.external_id) && (subject.websiteUrl || subject.normalizedDomain || metadata?.websiteUrl)) {
-        const credential_hash = createHash('sha256').update(dependencies.registryKey).digest('hex');
+      const registry = subject.registry.find((record): record is typeof record & { external_id: string } =>
+        typeof record.external_id === 'string' && /^[A-Z0-9]{1,16}$/.test(record.external_id));
+      let officerEvidence: { external_id: string; source_url: string; metadata_json: {
+        officers: Awaited<ReturnType<typeof fetchCompaniesHouseOfficers>>;
+      } } | undefined;
+      if (registryKey && registry) {
+        const credential_hash = createHash('sha256').update(registryKey).digest('hex');
         const reservation = await rpc('reserve_research_registry_request', { ...lease, credential_hash });
         if (reservation.state === 'reserved') {
           try {
-            const officers = await (dependencies.officers ?? fetchCompaniesHouseOfficers)(dependencies.registryKey, registry.external_id);
+            const officers = await fetchOfficers(registryKey, registry.external_id);
+            const metadata = registry.metadata_json as Record<string, unknown> | undefined;
             registry.metadata_json = { ...metadata, officers };
+            officerEvidence = {
+              external_id: registry.external_id,
+              source_url: `https://find-and-update.company-information.service.gov.uk/company/${registry.external_id}/officers`,
+              metadata_json: { officers },
+            };
           } catch (error) {
+            if (error instanceof StaleLease) throw error;
             if (error instanceof DiscoveryError && error.reason === 'provider_rate_limited') {
-              await rpc('reserve_research_registry_request', { ...lease, credential_hash, backoff_seconds: error.retrySeconds });
+              await rpc('reserve_research_registry_request', {
+                ...lease, credential_hash, backoff_seconds: error.retrySeconds ?? retryAfterSeconds(null),
+              });
             }
             // Registry officers are supplemental research evidence.
           }
@@ -110,7 +122,7 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
         const industryMatch = codes.length && sic.length ? sic.some((code) => codes.includes(code)) : undefined;
         const result = await rpc('persist_research_result', { ...lease, provider_key: config.provider, model_name: output.model,
           result: output.result, evidence: { coverage: evidence.coverage, sources: evidence.sources,
-            citedIds: output.result.evidenceIds, workflow: {
+            citedIds: output.result.evidenceIds, ...(officerEvidence ? { registry: [officerEvidence] } : {}), workflow: {
               website: evidence.verifiedWebsite, contacts: evidence.contacts ?? [], industryMatch,
             } } });
         if (result.state === 'completed') summary.completed++;
