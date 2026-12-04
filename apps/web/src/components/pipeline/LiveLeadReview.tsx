@@ -2,7 +2,7 @@ import { canManageTeam, recipientReviewSchema } from '@kodnexus/shared';
 import { useRef, useState } from 'react';
 import type { WorkspaceSession } from '../AuthWorkspaceGate.js';
 import { requestWorkspace, useLiveData } from '../live-workspace-data.js';
-import { LeadContact, LeadResearchEvidence, LeadScores, SafeSource, sourceLink } from './LeadReviewDetails.js';
+import { LeadContact, LeadResearchEvidence, LeadScores, RegistryDirectors, SafeSource, sourceLink } from './LeadReviewDetails.js';
 import { rowsFor, type PipelineRow, type Rows } from './PipelineForm.js';
 import { toggleSelected, useReviewDecision } from './WorkflowReviewActions.js';
 import { leadQueue, leadQueues, type LeadQueue } from './review-queues.js';
@@ -139,7 +139,8 @@ export function LiveLeadReview({ session, initialQueue }: { session: WorkspaceSe
                 <section className="lead-review-block" aria-label="Decision-makers and contacts">
                   <h3>Decision-Makers &amp; Contacts</h3>
                   <p>Lead legal eligibility {String(lead.legal_eligibility ?? 'Unknown')}</p>
-                  {!leadContacts.length && <p>No sourced contacts saved.</p>}
+                  <RegistryDirectors research={finding} />
+                  {!leadContacts.length && <p>No website-sourced contacts saved.</p>}
                   {leadContacts.map((contact) => <LeadContact key={contact.id} contact={contact} verifiedWebsite={website}
                     manager={manager && active && category !== disqualified} busy={acting} onSave={recordAssessment} />)}
                 </section>

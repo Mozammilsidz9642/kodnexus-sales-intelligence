@@ -27,6 +27,8 @@ export type CompanyCandidate = {
   city: string | null;
   industry: string | null;
   sicCodes: string[];
+  registered_office_street?: string;
+  registered_office_postcode?: string;
 };
 
 function object(value: unknown): Record<string, unknown> {
@@ -171,8 +173,15 @@ export async function fetchCompaniesHousePage(apiKey: string, offset: number, si
     const address = row.registered_office_address ? object(row.registered_office_address) : {};
     const country = text(address.country)?.toLowerCase();
     if (country && !['united kingdom', 'uk', 'great britain', 'england', 'scotland', 'wales', 'northern ireland', 'not specified'].includes(country)) continue;
+    const street = text(address.address_line_1)?.normalize('NFKC').replace(/\s+/g, ' ').trim();
+    const postcode = text(address.postal_code)?.normalize('NFKC').toUpperCase().replace(/\s/g, '');
     candidates.push({ externalId, companyName, websiteUrl: null, email: null, region: text(address.region),
-      city: text(address.locality), industry: codes[0] ? `SIC ${codes[0]}` : null, sicCodes: codes });
+      city: text(address.locality), industry: codes[0] ? `SIC ${codes[0]}` : null, sicCodes: codes,
+      ...(street && street.length <= 160 && { registered_office_street: street }),
+      ...(postcode && /^(?:GIR0AA|[A-Z]{1,2}\d[A-Z\d]?\d[A-Z]{2})$/.test(postcode) && {
+        registered_office_postcode: postcode.replace(/(.{3})$/, ' $1'),
+      }),
+    });
   }
   const scanned = data.items.length;
   return { candidates, scanned, exhausted: scanned < companiesHousePageSize ||

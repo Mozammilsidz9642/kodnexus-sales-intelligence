@@ -31,6 +31,16 @@ it('rejects mixed public/private DNS answers and any re-resolution', async () =>
   expect(read).not.toHaveBeenCalled();
 });
 
+it('distinguishes an absent hostname from a transient DNS failure', async () => {
+  for (const [code, websiteCheck] of [['ENOTFOUND', 'no_candidates'], ['EAI_AGAIN', 'fetch_failed']]) {
+    const resolve = vi.fn().mockRejectedValue(Object.assign(new Error('DNS fixture'), { code }));
+    const read = vi.fn();
+    const result = await collectResearchEvidence({ ...subject, websiteUrl: 'https://fixture.com' }, { read, resolve });
+    expect(result.websiteCheck).toBe(websiteCheck);
+    expect(read).not.toHaveBeenCalled();
+  }
+});
+
 it('pins the same public address for bounded pages and strips unsafe or oversized content', async () => {
   const address = { address: '93.184.216.34', family: 4 };
   const resolve = vi.fn().mockResolvedValue([address]);
@@ -70,6 +80,12 @@ const identitySubject = { ...subject, websiteUrl: 'https://fixture.com', registr
 
 it.each([
   ['<p>Company registration number: 00000123</p>', true],
+  ['<p>CRN: 00000123</p>', true],
+  ['<p>Registered in England and Wales No. 00000123</p>', true],
+  ['<p>Companies House No. 00000123</p>', true],
+  ['<p>Registered in Scotland No. 00000123</p>', true],
+  ['<p>Registered No. 00000123</p>', true],
+  ['<p>Company No. 123</p>', false],
   ['<h1>Fixture Limited</h1><p>Office: Cardiff</p>', true],
   ['<p>Fixture Ltd · CF101AA</p>', true],
   ['<p>Fixture Ltd · Jane Example, Director</p>', true],
@@ -83,6 +99,32 @@ it.each([
     resolve: async () => [publicAddress], read: async (url) => url.pathname === '/' ? html : null,
   });
   expect(result.verifiedWebsite).toBe(expected ? 'https://fixture.com' : undefined);
+});
+
+it('corroborates an exact legal name across pages using the stored postcode', async () => {
+  const lead = { ...identitySubject, registry: [{ external_id: '00000123', metadata_json: { registered_office_postcode: 'CF10 1AA' } }] };
+  const pages: Record<string, string> = { '/': '<h1>Fixture Ltd</h1>', '/contact': '<p>12 Fixture Road, CF101AA</p>' };
+  const options = { resolve: async () => [publicAddress], read: async (url: URL) => pages[url.pathname] ?? null };
+  await expect(collectResearchEvidence(lead, options)).resolves.toMatchObject({ verifiedWebsite: 'https://fixture.com' });
+  pages['/'] = '<h1>Another company</h1>';
+  await expect(collectResearchEvidence(lead, options)).resolves.toMatchObject({ websiteCheck: 'identity_mismatch' });
+});
+
+it('checks an exact landing path before generic guesses and rejects a conflicting group registration', async () => {
+  const pages: Record<string, string> = {
+    '/': '<h1>Fixture Ltd</h1>',
+    '/legal': '<p>CRN: 00000123</p>',
+    '/contact': '<footer>Registered in England and Wales No. 00000124</footer>',
+  };
+  const read = vi.fn(async (url: URL) => pages[url.pathname] ?? null);
+  const options = { resolve: async () => [publicAddress], read, landingPaths: ['/legal', '//another.com/legal'] };
+  const result = await collectResearchEvidence(identitySubject, options);
+  expect(result).toMatchObject({ websiteCheck: 'registration_conflict' });
+  expect(result.verifiedWebsite).toBeUndefined();
+  expect(read.mock.calls[1]?.[0].pathname).toBe('/legal');
+  expect(read.mock.calls.every(([url]) => url.origin === 'https://fixture.com')).toBe(true);
+  delete pages['/contact'];
+  await expect(collectResearchEvidence(identitySubject, options)).resolves.toMatchObject({ verifiedWebsite: 'https://fixture.com' });
 });
 
 it.each([
@@ -108,6 +150,19 @@ it('pins the public HTTPS redirect target and verifies the final origin', async 
   expect(result.verifiedWebsite).toBe('https://official.com');
   expect(resolve.mock.calls).toEqual([['fixture.com'], ['official.com']]);
   expect(read).toHaveBeenCalledWith(new URL('https://official.com/welcome'), target, expect.any(AbortSignal));
+});
+
+it('carries a safe legal path through an HTTPS www redirect and checks identity on the canonical origin', async () => {
+  const read = vi.fn(async (url: URL) => {
+    if (url.hostname === 'fixture.com') return { location: 'https://www.fixture.com/' };
+    if (url.pathname === '/legal') return '<p>CRN 00000123</p>';
+    return null;
+  });
+  const resolve = vi.fn(async () => [publicAddress]);
+  await expect(collectResearchEvidence(identitySubject, { read, resolve, landingPaths: ['/legal'] }))
+    .resolves.toMatchObject({ verifiedWebsite: 'https://www.fixture.com' });
+  expect(read.mock.calls[2]?.[0].href).toBe('https://www.fixture.com/legal');
+  expect(resolve).toHaveBeenCalledTimes(2);
 });
 
 it('pairs exact domain mailboxes with public team evidence and preserves their page provenance', async () => {

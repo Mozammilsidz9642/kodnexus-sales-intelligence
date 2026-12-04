@@ -44,7 +44,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0020', async (t) => {
+test('Supabase database migrations 0001–0021', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -63,6 +63,7 @@ test('Supabase database migrations 0001–0020', async (t) => {
   await applySql(db, '../migrations/0018_contact_provenance_enrichment.sql');
   await applySql(db, '../migrations/0019_contact_mx_validation.sql');
   await applySql(db, '../migrations/0020_pipeline_orchestration_polish.sql');
+  await applySql(db, '../migrations/0021_website_discovery_diagnostics.sql');
   const { rows: [workspaceA, workspaceB] } = await db.query('select * from fixture_ids order by label');
 
   await t.test('OTP acceptance binds a verified invite and a revoked token loses RLS access immediately', async () => {
@@ -361,7 +362,8 @@ test('Supabase database migrations 0001–0020', async (t) => {
     const other = await claim(b);
     const pace = await rpc('reserve_discovery_request', [...lease(b, other), key]);
     assert.equal(pace.state, 'wait');
-    const candidates = [{ externalId: '00000123', companyName: 'Registry fixture', websiteUrl: null, sicCodes: ['62012'] },
+    const candidates = [{ externalId: '00000123', companyName: 'Registry fixture', websiteUrl: null, sicCodes: ['62012'],
+      registered_office_street: '12 Fixture Road', registered_office_postcode: 'CF10 1AA' },
       { externalId: '00000124', companyName: 'Registry domain match', websiteUrl: 'https://shared.example.test', normalizedDomain: 'shared.example.test' }];
     const writePage = (workspace, result, items, exhausted) => rpc('persist_discovery_page',
       [...lease(workspace, result), JSON.stringify(items), items.length, exhausted]);
@@ -393,6 +395,10 @@ test('Supabase database migrations 0001–0020', async (t) => {
     assert.deepEqual(records.rows[0], { external_id: '00000123', lead_id: records.rows[0].lead_id, company_name: 'Registry fixture',
       website_url: null, pipeline_stage: 'Contact Pending', legal_eligibility: 'Unknown', contacts: 0 });
     assert.equal(records.rows[1].lead_id, a.lead_id);
+    const { rows: [source] } = await db.query(
+      "select metadata_json from public.lead_source_records where workspace_id = $1 and external_id = '00000123'", [a.id]);
+    assert.equal(source.metadata_json.registered_office_street, '12 Fixture Road');
+    assert.equal(source.metadata_json.registered_office_postcode, 'CF10 1AA');
     assert.equal(records.rows[1].company_name, 'Lead fixture');
     assert.equal((await asAuthenticated(db, b.user_id, (tx) => tx.query('select * from public.lead_source_records'))).rows.length, 0);
     await assert.rejects(asAuthenticated(db, a.user_id, (tx) => tx.query("update public.lead_source_records set source_url = 'https://invalid.example'")), { code: '42501' });
@@ -937,7 +943,7 @@ test('Supabase database migrations 0001–0020', async (t) => {
     const result = { summary: 'Fixture', painPoints: [], techStackSignals: [], buyingTriggers: [], recommendedAngle: 'Fixture',
       targetPersonas: [], opportunityScore: 80, confidenceScore: 70, serviceFitScore: 75 };
 
-    async function persist() {
+    async function persist(expectedContacts) {
       await asAuthenticated(db, actor, (tx) => tx.query('select public.enqueue_research_job($1,$2)', [scope, lead.id]));
       await db.transaction(async (tx) => {
         await tx.exec('set local role service_role');
@@ -945,12 +951,14 @@ test('Supabase database migrations 0001–0020', async (t) => {
         assert.equal(job.leadId, lead.id);
         const lease = [scope, job.jobId, job.leaseToken];
         await tx.query("select public.reserve_research_quota($1,$2,$3,'gemini',200)", lease);
-        assert.equal((await tx.query("select public.persist_research_result($1,$2,$3,'gemini','fixture',$4,$5) as result",
-          [...lease, result, evidence])).rows[0].result.state, 'completed');
+        const { rows: [{ result: saved }] } = await tx.query(
+          "select public.persist_research_result($1,$2,$3,'gemini','fixture',$4,$5) as result", [...lease, result, evidence]);
+        assert.equal(saved.state, 'completed');
+        assert.equal(saved.persistedContacts, expectedContacts);
       });
     }
-    await persist();
-    await persist();
+    await persist(3);
+    await persist(0);
 
     const { rows: contacts } = await db.query(`select email,full_name,source_ref,verification_status,mailbox_confirmed,mx_valid,mx_status,mx_checked_at,
       public_source_evidence from public.lead_contacts where lead_id = $1 order by email`, [lead.id]);
@@ -1044,9 +1052,16 @@ test('Supabase database migrations 0001–0020', async (t) => {
     assert.equal((await service("select public.reserve_research_quota($1,$2,$3,'gemini',200) as result", mismatchLease)).state, 'reserved');
     const registryOnly = { coverage: 'registry_only', grounding: { claims: [] },
       sources: [{ id: 'registry-1', kind: 'registry', url: 'https://find-and-update.company-information.service.gov.uk/company/00200002' }],
+      registry: [{ external_id: '00200002', source_url: 'https://find-and-update.company-information.service.gov.uk/company/00200002/officers',
+        metadata_json: { officers: [{ name: 'Fixture Director', officer_role: 'director' }] } }],
       workflow: { contacts: [], industryMatch: false } };
     assert.equal((await service("select public.persist_research_result($1,$2,$3,'gemini','fixture',$4,$5) as result",
       [...mismatchLease, result, registryOnly])).routing, 'below_threshold');
+    const { rows: [officerOnly] } = await db.query(`
+      select r.raw_evidence_json->'registry' as officers, l.pipeline_stage, l.legal_eligibility,
+        (select count(*)::int from public.lead_contacts c where c.lead_id = l.id) as contacts
+      from public.leads l join public.company_research r on r.lead_id = l.id where l.id = $1`, [mismatch]);
+    assert.deepEqual(officerOnly, { officers: registryOnly.registry, pipeline_stage: 'Contact Pending', legal_eligibility: 'Unknown', contacts: 0 });
   });
 
   await t.test('website lookup isolates company caches and shares a fenced search budget', async () => {
@@ -1080,6 +1095,34 @@ test('Supabase database migrations 0001–0020', async (t) => {
     assert.equal((await call(b, 'read')).state, 'miss');
     await call(b, 'save', null, true);
     assert.equal((await call(b, 'read')).state, 'negative');
+    async function diagnosticSave(lease, website, diagnostics) {
+      return db.transaction(async (tx) => {
+        await tx.exec('set local role service_role');
+        await tx.query("select public.research_website_lookup($1,$2,$3,'save',$4,false,null,$5)",
+          [...lease, website, diagnostics]);
+      });
+    }
+    const diagnostic = { lookupOutcome: 'fetch_failed', candidateCount: 3, failureDetail: 'page_unavailable', landingPaths: [] };
+    await diagnosticSave(b, null, diagnostic);
+    assert.deepEqual(await call(b, 'read'), { state: 'negative', website: null, lookupOutcome: 'fetch_failed', landingPaths: [] });
+    const readCache = async () => (await db.query(`
+      select lookup_outcome,candidate_count,failure_detail,ttl_seconds,
+        ceil(extract(epoch from expires_at - clock_timestamp()))::int as remaining
+      from kodnexus_private.research_website_cache where workspace_id = $1`, [b[0]])).rows[0];
+    const { remaining, ...cachedDiagnostic } = await readCache();
+    assert.ok(remaining > 890 && remaining <= 900);
+    assert.deepEqual(cachedDiagnostic, {
+      lookup_outcome: 'fetch_failed', candidate_count: 3, failure_detail: 'page_unavailable', ttl_seconds: 900,
+    });
+    await assert.rejects(diagnosticSave(b, null, { ...diagnostic, failureDetail: 'private@example.com' }), { code: '23514' });
+    await diagnosticSave(b, null, { ...diagnostic, lookupOutcome: 'identity_mismatch', failureDetail: 'registration_conflict' });
+    assert.equal((await readCache()).ttl_seconds, 86400);
+    await diagnosticSave(a, 'https://verified.fixture.test', {
+      lookupOutcome: 'matched', candidateCount: 1, failureDetail: null, landingPaths: ['/legal'],
+    });
+    assert.deepEqual(await call(a, 'read'), {
+      state: 'hit', website: 'https://verified.fixture.test', lookupOutcome: 'matched', landingPaths: ['/legal'],
+    });
     await db.query("update kodnexus_private.research_website_cache set expires_at = now() where workspace_id = $1", [b[0]]);
     assert.equal((await call(b, 'read')).state, 'miss');
     await db.exec("update kodnexus_private.website_search_budget set reserved_searches = 900, next_request_at = '-infinity'");

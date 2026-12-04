@@ -4,7 +4,7 @@ import { buildResearchPrompt, completeResearch, ResearchProviderError, type Prov
 import { StaleLease, type Rpc } from './live-discovery.js';
 import { collectResearchEvidence } from './web-researcher.js';
 import { companiesHouseIndustryCodes, DiscoveryError, fetchCompaniesHouseOfficers, retryAfterSeconds } from './companies-house.js';
-import { discoverOfficialWebsite } from './website-discovery.js';
+import { discoverOfficialWebsite, type WebsiteDiagnostic } from './website-discovery.js';
 import { checkWebsiteMailDomain } from './contact-mx.js';
 
 const claimSchema = z.object({
@@ -13,12 +13,16 @@ const claimSchema = z.object({
   offering: z.record(z.string(), z.unknown()), icp: z.record(z.string(), z.unknown()),
 });
 type Retry = { reason: string; at: string | null };
+export type ResearchDiscoveryLog = WebsiteDiagnostic & {
+  jobId: string; extractedContacts: number; persistedContacts: number | null;
+};
 const after = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
 
 export async function runLiveResearch(workspaceId: string, limit: number, providers: readonly ProviderConfig[], dependencies: {
   rpc: Rpc; collect?: typeof collectResearchEvidence; complete?: typeof completeResearch;
   registryKey?: string; officers?: typeof fetchCompaniesHouseOfficers;
   websiteDiscovery?: { apiKey?: string; fetcher?: typeof fetch };
+  reportDiscovery?: (details: ResearchDiscoveryLog) => void;
   checkMail?: typeof checkWebsiteMailDomain;
 }) {
   const { rpc, collect = collectResearchEvidence, complete = completeResearch, registryKey,
@@ -40,6 +44,9 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
     const subject = claimSchema.parse(response);
     const lease = { scope_id: workspaceId, target_job_id: subject.jobId, token: subject.leaseToken };
     summary.claimed++;
+    let diagnostic: WebsiteDiagnostic = { cacheState: 'not_applicable', candidateCount: 0, lookupOutcome: null };
+    let extractedContacts = 0;
+    let persistedContacts: number | null = null;
 
     async function release({ reason, at }: Retry) {
       const saved = await rpc('retry_research_work', { ...lease, reason, retry_at: at });
@@ -80,9 +87,14 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
       }
       const hasWebsite = subject.websiteUrl || subject.normalizedDomain;
       const discovered = !hasWebsite && dependencies.websiteDiscovery ? await discoverOfficialWebsite(subject, lease, {
-        ...dependencies.websiteDiscovery, rpc, collect,
+        ...dependencies.websiteDiscovery, rpc, collect, onDiagnostic: (result) => { diagnostic = result; },
       }) : undefined;
       const evidence = discovered ?? await collect(subject);
+      extractedContacts = evidence.contacts?.length ?? 0;
+      if (diagnostic.cacheState === 'not_applicable' && evidence.websiteCheck) {
+        diagnostic = { ...diagnostic, candidateCount: 1,
+          lookupOutcome: evidence.websiteCheck === 'registration_conflict' ? 'identity_mismatch' : evidence.websiteCheck };
+      }
       const domainMail = await checkMail(evidence.verifiedWebsite);
       const prompt = buildResearchPrompt({ offering: subject.offering, icp: subject.icp }, evidence, domainMail);
       if (!prompt.sources.length) {
@@ -143,6 +155,9 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
               website: evidence.verifiedWebsite, contacts: evidence.contacts ?? [], industryMatch,
             } } });
         if (result.state === 'completed') {
+          if (typeof result.persistedContacts === 'number' && Number.isSafeInteger(result.persistedContacts) && result.persistedContacts >= 0) {
+            persistedContacts = result.persistedContacts;
+          }
           summary.completed++;
           if (result.routing === 'contact_pending' || result.routing === 'needs_review') summary.reviewRequired++;
         }
@@ -163,6 +178,8 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
     } catch (error) {
       if (!(error instanceof StaleLease)) throw error;
       summary.deferred++;
+    } finally {
+      dependencies.reportDiscovery?.({ jobId: subject.jobId, ...diagnostic, extractedContacts, persistedContacts });
     }
   }
   return summary;

@@ -7,7 +7,8 @@ const snapshot = {
 };
 const company = {
   company_number: '00000123', company_name: 'Registry fixture', company_status: 'active', sic_codes: ['62012'],
-  registered_office_address: { country: 'England', locality: 'Test locality' },
+  registered_office_address: { country: 'England', locality: 'Test locality', address_line_1: ' 12   Fixture Road ',
+    postal_code: 'cf101aa' },
 };
 
 describe('Companies House UK discovery', () => {
@@ -33,7 +34,8 @@ describe('Companies House UK discovery', () => {
     expect(new Headers(init?.headers).get('Authorization')).toBe(`Basic ${Buffer.from('fixture:').toString('base64')}`);
     expect(init).toMatchObject({ redirect: 'error', signal: expect.any(AbortSignal) });
     expect(page).toMatchObject({ scanned: 5, exhausted: true, candidates: [
-      { externalId: '00000123', companyName: 'Registry fixture', websiteUrl: null, email: null, city: 'Test locality' },
+      { externalId: '00000123', companyName: 'Registry fixture', websiteUrl: null, email: null, city: 'Test locality',
+        registered_office_street: '12 Fixture Road', registered_office_postcode: 'CF10 1AA' },
     ] });
   });
 

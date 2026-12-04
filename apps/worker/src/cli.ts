@@ -4,12 +4,16 @@ import { fileURLToPath } from 'node:url';
 import { workspaceAccessSchema } from '@kodnexus/shared';
 import { runScheduledBatch } from './batch-scheduler.js';
 import { createDiscoveryRpc, runLiveDiscovery, type Rpc } from './live-discovery.js';
-import { runLiveResearch } from './live-research.js';
+import { runLiveResearch, type ResearchDiscoveryLog } from './live-research.js';
 import { runLiveOutreach } from './live-outreach.js';
 import { createEmailSender } from './email-sender.js';
 import { runLiveDelivery } from './live-delivery.js';
 import type { ProviderConfig } from './ai-research-provider.js';
 import { executeWorkerRun, runScheduler, WorkerConfigurationError } from './live-scheduler.js';
+
+function reportDiscovery(details: ResearchDiscoveryLog) {
+  console.log(JSON.stringify({ task: 'research', event: 'website_discovery', ...details }));
+}
 
 function configuredAi(provider?: string): ProviderConfig[] {
   const available: ProviderConfig[] = [
@@ -96,6 +100,7 @@ async function main(): Promise<void> {
           research: (client) => runLiveResearch(workspace.data, 3, configuredAi(), {
             rpc: client, registryKey: process.env.COMPANIES_HOUSE_API_KEY?.trim(),
             websiteDiscovery: { apiKey: process.env.TAVILY_API_KEY?.trim() },
+            reportDiscovery,
           }),
           draft: (client) => runLiveOutreach(workspace.data, 3, configuredAi(), { rpc: client }),
         }, { once: values.once === true, signal: stop.signal, report: (result) => {
@@ -122,6 +127,7 @@ async function main(): Promise<void> {
         (client) => run(workspace.data, limit, configuredAi(provider), {
           rpc: client, registryKey: process.env.COMPANIES_HOUSE_API_KEY?.trim(),
           websiteDiscovery: { apiKey: process.env.TAVILY_API_KEY?.trim() },
+          reportDiscovery,
         }));
       console.log(JSON.stringify({ mode: 'live', workspaceId: workspace.data, ...result.details, state: result.state }, null, 2));
       if (['failed', 'unavailable', 'interrupted'].includes(result.state)) process.exitCode = 1;

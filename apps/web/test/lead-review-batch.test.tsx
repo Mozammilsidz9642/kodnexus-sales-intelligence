@@ -58,7 +58,7 @@ function crmPayload() {
         grounding: { claims: [{ kind: 'summary', evidenceId: 'source-1', quote: 'Fixture business evidence.' }],
           missingEvidence: ['Mailbox existence was not independently verified.'] },
         evidence_sources: [{ id: 'source-1', url: source }],
-        officer_provenance: outcome === 'director-only' ? [{ external_id: number,
+        officer_provenance: outcome === 'director-only' || outcome === 'no-website' ? [{ external_id: number,
           source_url: `https://find-and-update.company-information.service.gov.uk/company/${number}/officers`,
           metadata_json: { officers: [{ name: 'Fixture Director', officer_role: 'director' }] } }] : [],
       }];
@@ -204,10 +204,17 @@ it('classifies ten Companies House identities and completes the four-lead approv
 it('shows director evidence without inventing founder status and keeps Viewer controls read-only', async () => {
   await act(async () => root.render(<LiveLeadReview session={{ ...session, actorRole: 'Viewer' }} initialQueue="All Leads" />));
   const director = container.querySelector('[aria-label="NATIONAL GRID PLC"]')!;
-  expect(director.textContent).toContain('Fixture Director · Director');
+  expect(director.querySelector('[aria-label="Decision-makers and contacts"]')?.textContent)
+    .toContain('Fixture DirectorRegistry Director (Companies House)');
   expect(director.textContent).toContain('Public director');
   expect(director.textContent).toContain('MX unverified');
   expect(director.textContent).not.toContain('Co-Founder');
+  const registryOnly = [...container.querySelectorAll('article.lead-review-card')]
+    .find((card) => card.textContent?.includes('No verified website'))!;
+  expect(registryOnly.textContent).toContain('Contact Pending');
+  expect(registryOnly.querySelector('[aria-label="Decision-makers and contacts"]')?.textContent)
+    .toContain('Registry Director (Companies House)');
+  expect(registryOnly.textContent).not.toContain('Clear corporate recipient');
   expect(container.textContent).toContain('MX unavailable');
   expect(container.querySelector('textarea')).toBeNull();
   expect([...container.querySelectorAll('button')].some((element) => /Approve Stage A|Reject Stage A|Clear corporate/.test(element.textContent ?? ''))).toBe(false);

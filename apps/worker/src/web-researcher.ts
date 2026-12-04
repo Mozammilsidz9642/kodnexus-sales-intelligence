@@ -34,7 +34,17 @@ export type EvidenceReport = {
   sources: Evidence[];
   verifiedWebsite?: string;
   contacts?: PublicContact[];
+  websiteCheck?: 'matched' | 'no_candidates' | 'identity_mismatch' | 'registration_conflict' | 'fetch_failed';
+  checkedOrigin?: string;
 };
+
+export function safeLandingPath(path: string): boolean {
+  return /^\/(?:about(?:-us)?|contact(?:-us)?|privacy(?:-policy|-notice)?|legal(?:-notice)?|terms(?:-and-conditions|-of-use)?|company-information|imprint|team)\/?$/i.test(path);
+}
+
+export function sameWebsiteHost(first: URL, second: URL): boolean {
+  return first.hostname.replace(/^www\./i, '') === second.hostname.replace(/^www\./i, '');
+}
 export type ResearchSubject = {
   companyName: string; websiteUrl?: string | null; normalizedDomain?: string | null;
   city?: string | null; region?: string | null; registry: Record<string, unknown>[];
@@ -89,6 +99,12 @@ ReturnType<ReadPage> {
     if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0) && response.headers.location) {
       response.destroy();
       resolve({ location: response.headers.location });
+      return;
+    }
+    const status = response.statusCode ?? 0;
+    if (status === 403 || status === 408 || status === 429 || status >= 500) {
+      response.destroy();
+      reject(new Error('Website request unavailable'));
       return;
     }
     const contentType = String(response.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
@@ -161,17 +177,21 @@ function directorNames(metadata: { officers?: unknown } | undefined) {
   });
 }
 
-function verifiedDirectors(pages: WebsitePage[], subject: ResearchSubject): string[] | undefined {
+function verifyIdentity(pages: WebsitePage[], subject: ResearchSubject) {
   const registry = subject.registry.find((record): record is typeof record & { external_id: string } =>
     typeof record.external_id === 'string' && /^[A-Z0-9]{1,16}$/.test(record.external_id));
   const origin = pages[0]?.url;
   if (!registry || !origin || origin.protocol !== 'https:') return;
-  const metadata = registry.metadata_json as { officers?: unknown; registeredOffice?: unknown; registeredOfficeAddress?: unknown; postcode?: unknown } | undefined;
+  const metadata = registry.metadata_json as {
+    officers?: unknown; registeredOffice?: unknown; registeredOfficeAddress?: unknown; postcode?: unknown;
+    registered_office_street?: unknown; registered_office_postcode?: unknown;
+  } | undefined;
   const directors = directorNames(metadata);
   const office = (metadata?.registeredOfficeAddress ?? metadata?.registeredOffice) as Record<string, unknown> | undefined;
-  const address = [office?.address_line_1, office?.addressLine1].map(identityText).filter((line) => /\d/.test(line));
+  const address = [metadata?.registered_office_street, office?.address_line_1, office?.addressLine1]
+    .map(identityText).filter((line) => /\d/.test(line));
   const locality = [office?.locality, subject.city].map(identityText);
-  const postcode = identityText(office?.postal_code ?? office?.postcode ?? metadata?.postcode).replace(/ /g, '');
+  const postcode = identityText(metadata?.registered_office_postcode ?? office?.postal_code ?? office?.postcode ?? metadata?.postcode).replace(/ /g, '');
   const legalName = identityText(subject.companyName);
   const identityPages = pages.map(({ html }) => {
     const $ = visibleHtml(html);
@@ -179,22 +199,28 @@ function verifiedDirectors(pages: WebsitePage[], subject: ResearchSubject): stri
     return $('body').text().replace(/\s+/g, ' ');
   });
   const registrationNumbers = identityPages.flatMap((page) => [...page.matchAll(
-    /\b(?:company\s+(?:registration\s+)?(?:number|no\.?|#)|registration\s+(?:number|no\.?|#))\s*:?\s*([A-Z0-9]{1,16})(?![A-Z0-9-])/gi,
+    /\b(?:CRN\b|(?:(?:companies\s+house|company(?:\s+registration)?|registration|registered(?:\s+in\s+(?:england(?:\s+and\s+wales)?|scotland|wales|northern\s+ireland))?)\s+(?:number\b|no\b\.?|#)))\s*:?\s*([A-Z0-9]{1,16})(?![A-Z0-9-])/gi,
   )].map((match) => match[1]?.toUpperCase()).filter((value) => value === registry.external_id || /\d/.test(value ?? '')));
-  const official = registrationNumbers.length > 0
-    ? registrationNumbers.every((number) => number === registry.external_id)
-    : identityPages.some((body) => {
-      const page = identityText(body);
-      const publishedPostcodes = body.match(/\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/gi) ?? [];
-      const locationMatches = [...locality, ...address].some((value) => hasPhrase(page, value)) ||
-        (postcode && publishedPostcodes.some((value) => identityText(value).replace(/ /g, '') === postcode));
-      return hasPhrase(page, legalName) && (locationMatches || directors.some((name) => hasPhrase(page, identityText(name))));
-    });
-  return official ? directors : undefined;
+  if (registrationNumbers.some((number) => number !== registry.external_id)) return { conflict: true } as const;
+  if (registrationNumbers.length) return { directors };
+  const signals = identityPages.map((body) => {
+    const page = identityText(body);
+    const publishedPostcodes = body.match(/\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/gi) ?? [];
+    return {
+      name: hasPhrase(page, legalName),
+      locality: locality.some((value) => hasPhrase(page, value)),
+      strong: address.some((value) => hasPhrase(page, value)) ||
+        (postcode && publishedPostcodes.some((value) => identityText(value).replace(/ /g, '') === postcode)) ||
+        directors.some((name) => hasPhrase(page, identityText(name))),
+    };
+  });
+  // A locality on another page is too broad to corroborate identity by itself.
+  if (signals.some(({ name }) => name) &&
+    (signals.some(({ name, locality }) => name && locality) || signals.some(({ strong }) => strong))) return { directors };
 }
 
 export async function collectResearchEvidence(subject: ResearchSubject, dependencies: {
-  resolve?: Resolve; read?: ReadPage; signal?: AbortSignal;
+  resolve?: Resolve; read?: ReadPage; signal?: AbortSignal; landingPaths?: readonly string[];
 } = {}): Promise<EvidenceReport> {
   const registry = registryEvidence(subject);
   const registryWebsite = subject.registry.map(({ metadata_json }) =>
@@ -203,7 +229,10 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
   const pages: Evidence[] = [];
   const fetched = new Map<string, WebsitePage>();
   let contacts: Pick<EvidenceReport, 'verifiedWebsite' | 'contacts'> = {};
+  let websiteCheck: EvidenceReport['websiteCheck'];
+  let checkedOrigin: string | undefined;
   if (website) {
+    websiteCheck = 'fetch_failed';
     try {
       let remainingBytes = maxCrawlBytes;
       let remainingRequests = maxRequests;
@@ -240,22 +269,41 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
         }
         throw new Error('Too many website redirects');
       }
-      const home = await fetchPage(publicSite(website));
+      const start = publicSite(website);
+      const home = await fetchPage(start);
       const origin = publicSite(home.url.href);
+      checkedOrigin = origin.origin;
+      let incomplete = false;
       async function fetchPaths(paths: string[]) {
         const results = await Promise.all(paths.map(async (path): Promise<WebsitePage | undefined> => {
           try {
             return path === '/' ? home.page : (await fetchPage(new URL(path, origin), origin.origin)).page;
-          } catch { return undefined; }
+          } catch {
+            incomplete = true;
+            return undefined;
+          }
         }));
         for (const page of results) if (page) fetched.set(page.url.href, page);
       }
 
-      await fetchPaths(identityPaths);
-      if (verifiedDirectors([...fetched.values()], subject)) await fetchPaths(deepPaths);
-      const directors = verifiedDirectors([...fetched.values()], subject);
-      if (directors) contacts = { verifiedWebsite: origin.origin,
-        contacts: collectPublicContacts([...fetched.values()], origin.hostname.replace(/^www\./, ''), directors) };
+      const landing = sameWebsiteHost(origin, start)
+        ? [...new Set(dependencies.landingPaths?.filter(safeLandingPath))].slice(0, 5) : [];
+      await fetchPaths(['/', ...landing]);
+      let identity = verifyIdentity([...fetched.values()], subject);
+      if (!identity?.conflict) {
+        await fetchPaths(identityPaths.filter((path) => path !== '/' && !landing.includes(path)));
+        identity = verifyIdentity([...fetched.values()], subject);
+      }
+      if (identity?.directors) {
+        await fetchPaths(deepPaths);
+        identity = verifyIdentity([...fetched.values()], subject);
+      }
+      if (identity?.directors) {
+        contacts = { verifiedWebsite: origin.origin,
+          contacts: collectPublicContacts([...fetched.values()], origin.hostname.replace(/^www\./, ''), identity.directors) };
+        websiteCheck = 'matched';
+      } else if (identity?.conflict) websiteCheck = 'registration_conflict';
+      else if (fetched.size && !signal.aborted && !incomplete) websiteCheck = 'identity_mismatch';
       for (const [index, { url, html }] of [...fetched.values()].entries()) {
         try {
           const $ = visibleHtml(html);
@@ -266,10 +314,14 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
           if (excerpt.length >= 40) pages.push({ id: `website-${index + 1}`, kind: 'website', url: url.href, excerpt });
         } catch { /* An unreadable page does not discard other evidence. */ }
       }
-    } catch {
+    } catch (error) {
       // Keep registry evidence when DNS or the website is unavailable.
+      if (error instanceof Error && 'code' in error && (error.code === 'ENOTFOUND' || error.code === 'ENODATA')) {
+        websiteCheck = 'no_candidates';
+      }
     }
   }
   return { coverage: pages.length ? (registry.length ? 'website_and_registry' : 'website_only') :
-    (registry.length ? 'registry_only' : 'none'), sources: [...registry, ...pages], ...contacts };
+    (registry.length ? 'registry_only' : 'none'), sources: [...registry, ...pages],
+    ...(websiteCheck && { websiteCheck }), ...(checkedOrigin && { checkedOrigin }), ...contacts };
 }

@@ -47,9 +47,7 @@ export function LeadResearchEvidence({ research }: { research?: PipelineRow }) {
   const claims = records(grounding?.claims);
   const sources = new Map(records(research?.evidence_sources).map((source) => [source.id, source.url]));
   const missing = Array.isArray(grounding?.missingEvidence) ? grounding.missingEvidence.filter((note): note is string => typeof note === 'string') : [];
-  const officerSources = records(research?.officer_provenance);
-  return <>
-    <section className="lead-review-block" aria-label="Evidence-grounded AI research summary">
+  return <section className="lead-review-block" aria-label="Evidence-grounded AI research summary">
       <h3>Evidence-Grounded AI Research</h3>
       <p>{label(research?.summary) || 'No saved AI research.'}</p>
       {label(research?.recommended_angle) && <p>{label(research?.recommended_angle)}</p>}
@@ -68,17 +66,21 @@ export function LeadResearchEvidence({ research }: { research?: PipelineRow }) {
       <h4>Missing Evidence</h4>
       {missing.length ? <ul className="lead-evidence-list">{missing.map((note, index) => <li key={index}>{note}</li>)}</ul> :
         <p>No missing-evidence notes saved.</p>}
-    </section>
-    {officerSources.length > 0 && <section className="lead-review-block">
-      <h3>Companies House officers</h3>
-      {officerSources.map((source, index) => <div key={`${label(source.external_id)}:${index}`}>
-        {records(record(source.metadata_json)?.officers).filter((officer) =>
-          officer.officer_role === 'director' && !officer.resigned_on && label(officer.name),
-        ).map((officer, index) => <p key={index}>{label(officer.name)} · Director</p>)}
-        <SafeSource url={source.source_url}>Companies House officer register</SafeSource>
-      </div>)}
-    </section>}
-  </>;
+  </section>;
+}
+
+export function RegistryDirectors({ research }: { research?: PipelineRow }) {
+  const directors = records(research?.officer_provenance).flatMap((source) =>
+    records(record(source.metadata_json)?.officers)
+      .filter((officer) => officer.officer_role === 'director' && !officer.resigned_on && label(officer.name))
+      .map((officer) => ({ name: label(officer.name), source: source.source_url })),
+  );
+  if (!directors.length) return null;
+  return <ul className="lead-evidence-list">{directors.map(({ name, source }, index) => <li key={index}>
+    <strong>{name}</strong>
+    <p><span className="worker-badge">Registry Director (Companies House)</span></p>
+    <SafeSource url={source}>Companies House officer register</SafeSource>
+  </li>)}</ul>;
 }
 
 type RecordReview = (fields: Record<string, unknown>) => Promise<boolean>;
