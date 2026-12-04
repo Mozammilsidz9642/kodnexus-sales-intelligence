@@ -31,6 +31,18 @@ it('rejects mixed public/private DNS answers and any re-resolution', async () =>
   expect(read).not.toHaveBeenCalled();
 });
 
+it('prefers a validated IPv4 pin on dual-stack sites and still supports public IPv6-only sites', async () => {
+  const ipv6 = { address: '2606:4700::1111', family: 6 };
+  const ipv4 = { address: '93.184.216.34', family: 4 };
+  for (const addresses of [[ipv6, ipv4], [ipv6]]) {
+    const resolve = vi.fn(async () => addresses);
+    const read = vi.fn(async (_url: URL, _address: { address: string; family: number }) => null);
+    await collectResearchEvidence({ ...subject, websiteUrl: 'https://fixture.com' }, { read, resolve });
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(read.mock.calls.every(([, address]) => address === addresses.at(-1))).toBe(true);
+  }
+});
+
 it('distinguishes an absent hostname from a transient DNS failure', async () => {
   for (const [code, websiteCheck] of [['ENOTFOUND', 'no_candidates'], ['EAI_AGAIN', 'fetch_failed']]) {
     const resolve = vi.fn().mockRejectedValue(Object.assign(new Error('DNS fixture'), { code }));

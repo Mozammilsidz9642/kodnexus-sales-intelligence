@@ -70,15 +70,30 @@ it('reports fetch failures with a safe code and preserves only the landing pathn
     { url: 'https://actual.com/private' },
   ] }));
   const collect = vi.fn<typeof collectResearchEvidence>()
-    .mockResolvedValue({ ...unverified, websiteCheck: 'fetch_failed' });
+    .mockResolvedValue({ ...unverified, websiteCheck: 'fetch_failed', fetchIssues: { timeout: 1 } });
   const onDiagnostic = vi.fn();
   await discoverOfficialWebsite(subject, lease, { rpc, apiKey: 'fixture', fetcher, collect, onDiagnostic });
   expect(collect.mock.calls[0]?.[1]?.landingPaths).toEqual(['/privacy-policy', '/legal']);
   expect(rpc.mock.lastCall?.[1]).toMatchObject({
     diagnostics: { lookupOutcome: 'fetch_failed', candidateCount: 5, failureDetail: 'page_unavailable' },
   });
-  expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith({ cacheState: 'miss', candidateCount: 5, lookupOutcome: 'fetch_failed' });
+  expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith({
+    cacheState: 'miss', candidateCount: 5, lookupOutcome: 'fetch_failed', fetchIssues: { timeout: 5 },
+  });
   expect(JSON.stringify(rpc.mock.calls)).not.toContain('secret');
+});
+
+it('keeps a definitive search identity rejection separate from unavailable guessed domains', async () => {
+  const rpc = vi.fn<Rpc>().mockResolvedValueOnce({ state: 'miss' }).mockResolvedValueOnce({ state: 'reserved' })
+    .mockResolvedValue({ state: 'saved' });
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ results: [{ url: 'https://unrelated.com' }] }));
+  const collect = vi.fn<typeof collectResearchEvidence>().mockImplementation(async ({ websiteUrl }) =>
+    websiteUrl === 'https://unrelated.com' ? { ...unverified, websiteCheck: 'identity_mismatch' }
+      : { ...unverified, websiteCheck: 'fetch_failed', fetchIssues: { dns_error: 1 } });
+  await discoverOfficialWebsite(subject, lease, { rpc, apiKey: 'fixture', fetcher, collect });
+  expect(rpc.mock.lastCall?.[1]).toMatchObject({ diagnostics: {
+    lookupOutcome: 'identity_mismatch', failureDetail: 'identity_not_proven',
+  } });
 });
 
 it('reuses verified landing paths without another search', async () => {

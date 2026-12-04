@@ -92,7 +92,7 @@ export async function runLiveResearch(workspaceId: string, limit: number, provid
       const evidence = discovered ?? await collect(subject);
       extractedContacts = evidence.contacts?.length ?? 0;
       if (diagnostic.cacheState === 'not_applicable' && evidence.websiteCheck) {
-        diagnostic = { ...diagnostic, candidateCount: 1,
+        diagnostic = { ...diagnostic, candidateCount: 1, ...(evidence.fetchIssues && { fetchIssues: evidence.fetchIssues }),
           lookupOutcome: evidence.websiteCheck === 'registration_conflict' ? 'identity_mismatch' : evidence.websiteCheck };
       }
       const domainMail = await checkMail(evidence.verifiedWebsite);

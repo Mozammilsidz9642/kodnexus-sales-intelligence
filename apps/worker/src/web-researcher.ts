@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
 import { BlockList, isIP } from 'node:net';
+import { gunzipSync } from 'node:zlib';
 import { collectPublicContacts, visibleHtml, type PublicContact, type WebsitePage } from './website-contacts.js';
 
 const blocked = new BlockList();
@@ -28,6 +29,25 @@ const excludedHosts = [
 type Address = { address: string; family: number };
 type Resolve = (hostname: string) => Promise<Address[]>;
 type ReadPage = (url: URL, address: Address, signal: AbortSignal) => Promise<string | { location: string } | null>;
+type FetchIssue = 'blocked_target' | 'dns_not_found' | 'dns_error' | 'timeout' | 'tls_error' | 'network_error'
+  | 'redirect_invalid' | 'redirect_limit' | 'http_not_found' | 'http_unauthorized' | 'http_forbidden' | 'http_method_not_allowed'
+  | 'http_rate_limited' | 'http_server_error' | 'http_other' | 'non_html' | 'unsupported_encoding' | 'invalid_body'
+  | 'byte_budget' | 'request_budget';
+export type FetchIssues = Partial<Record<FetchIssue, number>>;
+
+class PageFetchError extends Error {
+  constructor(readonly issue: FetchIssue) { super(issue); }
+}
+
+function fetchIssue(error: unknown, fallback: FetchIssue): FetchIssue {
+  if (error instanceof PageFetchError) return error.issue;
+  if (!(error instanceof Error)) return fallback;
+  const code = 'code' in error ? error.code : undefined;
+  if (error.name === 'TimeoutError' || code === 'ETIMEDOUT') return 'timeout';
+  if (code === 'ENOTFOUND' || code === 'ENODATA') return 'dns_not_found';
+  if (typeof code === 'string' && /^(?:ERR_TLS|ERR_SSL|CERT_|DEPTH_ZERO_|UNABLE_TO_|SELF_SIGNED_)/.test(code)) return 'tls_error';
+  return fallback;
+}
 export type Evidence = { id: string; kind: 'registry' | 'website'; url: string; excerpt: string };
 export type EvidenceReport = {
   coverage: 'website_and_registry' | 'website_only' | 'registry_only' | 'none';
@@ -36,6 +56,7 @@ export type EvidenceReport = {
   contacts?: PublicContact[];
   websiteCheck?: 'matched' | 'no_candidates' | 'identity_mismatch' | 'registration_conflict' | 'fetch_failed';
   checkedOrigin?: string;
+  fetchIssues?: FetchIssues;
 };
 
 export function safeLandingPath(path: string): boolean {
@@ -61,7 +82,7 @@ export function publicSite(raw: string): URL {
   if (url.protocol !== 'https:' || url.username || url.password || url.port || isIP(host) || !host.includes('.') ||
     /(^|\.)(localhost|local|internal|home|lan|test|example|invalid|onion)$/.test(host) ||
     excludedHosts.some((domain) => host === domain || host.endsWith(`.${domain}`))) {
-    throw new Error('Unsupported public website URL');
+    throw new PageFetchError('blocked_target');
   }
   return new URL(url.origin);
 }
@@ -71,7 +92,7 @@ async function pinnedAddress(url: URL, resolve: Resolve, signal: AbortSignal): P
   const family = isIP(host);
   if (family) {
     const address = { address: host, family };
-    if (!publicAddress(address)) throw new Error('Blocked website address');
+    if (!publicAddress(address)) throw new PageFetchError('blocked_target');
     return address;
   }
 
@@ -81,52 +102,70 @@ async function pinnedAddress(url: URL, resolve: Resolve, signal: AbortSignal): P
     signal.addEventListener('abort', abort, { once: true });
     void Promise.resolve().then(() => resolve(host)).then(resolvePromise, reject)
       .finally(() => signal.removeEventListener('abort', abort));
-  });
+  }).catch((error: unknown) => { throw new PageFetchError(fetchIssue(error, 'dns_error')); });
   const address = answers[0];
-  if (!address || answers.some((answer) => !publicAddress(answer))) throw new Error('Blocked website DNS resolution');
-  return address;
+  if (!address) throw new PageFetchError('dns_not_found');
+  if (answers.some((answer) => !publicAddress(answer))) throw new PageFetchError('blocked_target');
+  // Some worker networks have no IPv6 route. Keep one pin and prefer IPv4 when both are public.
+  return answers.find(({ family }) => family === 4) ?? address;
 }
 
 function readPinnedPage(url: URL, address: Address, signal: AbortSignal, consume: (bytes: number) => boolean):
 ReturnType<ReadPage> {
   return new Promise((resolve, reject) => {
-  const request = httpsRequest(url, {
-    signal, agent: false, family: address.family,
-    lookup: (_hostname, options, callback) => options.all
-      ? callback(null, [address]) : callback(null, address.address, address.family),
-    headers: { Accept: 'text/html', 'Accept-Encoding': 'identity', 'User-Agent': 'KodnexusResearch/1.0' },
-  }, (response) => {
-    if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0) && response.headers.location) {
-      response.destroy();
-      resolve({ location: response.headers.location });
-      return;
-    }
-    const status = response.statusCode ?? 0;
-    if (status === 403 || status === 408 || status === 429 || status >= 500) {
-      response.destroy();
-      reject(new Error('Website request unavailable'));
-      return;
-    }
-    const contentType = String(response.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
-    if (response.statusCode !== 200 || contentType !== 'text/html' ||
-      (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity') ||
-      Number(response.headers['content-length']) > maxPageBytes) {
-      response.destroy();
-      resolve(null);
-      return;
-    }
-    let bytes = 0;
-    const chunks: Buffer[] = [];
-    response.on('data', (chunk: Buffer) => {
-      bytes += chunk.length;
-      if (!consume(chunk.length) || bytes > maxPageBytes) request.destroy(new Error('Website response exceeded size limit'));
-      else chunks.push(chunk);
+    const request = httpsRequest(url, {
+      method: 'GET', signal, agent: false, family: address.family,
+      lookup: (_hostname, options, callback) => options.all
+        ? callback(null, [address]) : callback(null, address.address, address.family),
+      headers: { Accept: 'text/html, application/xhtml+xml;q=0.9', 'Accept-Language': 'en-GB,en;q=0.8',
+        'Accept-Encoding': 'gzip, identity', 'User-Agent': 'KodnexusResearch/1.0' },
+    }, (response) => {
+      const fail = (issue: FetchIssue) => {
+        response.destroy();
+        reject(new PageFetchError(issue));
+      };
+      const status = response.statusCode ?? 0;
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        if (!response.headers.location) return fail('redirect_invalid');
+        response.destroy();
+        resolve({ location: response.headers.location });
+        return;
+      }
+      if (status === 404 || status === 410) return fail('http_not_found');
+      if (status === 401) return fail('http_unauthorized');
+      if (status === 403) return fail('http_forbidden');
+      if (status === 405) return fail('http_method_not_allowed');
+      if (status === 408) return fail('timeout');
+      if (status === 429) return fail('http_rate_limited');
+      if (status >= 500) return fail('http_server_error');
+      if (status !== 200) return fail('http_other');
+      const contentType = response.headers['content-type']?.split(';')[0]?.trim().toLowerCase();
+      if (contentType !== 'text/html' && contentType !== 'application/xhtml+xml') return fail('non_html');
+      const encoding = response.headers['content-encoding']?.trim().toLowerCase() ?? 'identity';
+      if (encoding !== 'gzip' && encoding !== 'identity') return fail('unsupported_encoding');
+      if (Number(response.headers['content-length']) > maxPageBytes) return fail('byte_budget');
+      let bytes = 0;
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (!consume(chunk.length) || bytes > maxPageBytes) fail('byte_budget');
+        else chunks.push(chunk);
+      });
+      response.once('error', reject);
+      response.once('end', () => {
+        const body = Buffer.concat(chunks);
+        if (encoding === 'identity') return resolve(body.toString('utf8'));
+        try {
+          const html = gunzipSync(body, { maxOutputLength: maxPageBytes });
+          if (!consume(html.length)) return fail('byte_budget');
+          resolve(html.toString('utf8'));
+        } catch (error) {
+          fail(error instanceof Error && 'code' in error && error.code === 'ERR_BUFFER_TOO_LARGE' ? 'byte_budget' : 'invalid_body');
+        }
+      });
     });
-    response.once('error', reject);
-    response.once('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-  });
-  request.once('error', reject);
-  request.end();
+    request.once('error', (error) => reject(new PageFetchError(fetchIssue(signal.aborted ? signal.reason : error, 'network_error'))));
+    request.end();
   });
 }
 
@@ -231,6 +270,8 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
   let contacts: Pick<EvidenceReport, 'verifiedWebsite' | 'contacts'> = {};
   let websiteCheck: EvidenceReport['websiteCheck'];
   let checkedOrigin: string | undefined;
+  const fetchIssues: FetchIssues = {};
+  const record = (issue: FetchIssue) => { fetchIssues[issue] = (fetchIssues[issue] ?? 0) + 1; };
   if (website) {
     websiteCheck = 'fetch_failed';
     try {
@@ -239,18 +280,20 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
       const consume = (bytes: number) => (remainingBytes -= bytes) >= 0;
       const read: ReadPage = dependencies.read ? async (url, address, signal) => {
         const value = await dependencies.read!(url, address, signal);
-        return typeof value === 'string' && !consume(Buffer.byteLength(value)) ? null : value;
+        if (typeof value === 'string' && !consume(Buffer.byteLength(value))) throw new PageFetchError('byte_budget');
+        return value;
       } : (url, address, signal) => readPinnedPage(url, address, signal, consume);
       const resolve = dependencies.resolve ?? ((host: string) => lookup(host, { all: true }));
       const timeout = AbortSignal.timeout(10_000);
       const signal = dependencies.signal ? AbortSignal.any([dependencies.signal, timeout]) : timeout;
       const pins = new Map<string, Promise<Address>>();
-      async function fetchPage(start: URL, fixedOrigin?: string): Promise<{ url: URL; page?: WebsitePage }> {
+      let stopOrigin = false;
+      async function fetchPage(start: URL, fixedOrigin?: string): Promise<{ url: URL; page?: WebsitePage; issue?: FetchIssue }> {
         let url = start;
         for (let redirects = 0; redirects <= 2; redirects++) {
           signal.throwIfAborted();
           const target = publicSite(url.href);
-          if (fixedOrigin && target.origin !== fixedOrigin) throw new Error('Website page redirected off-origin');
+          if (fixedOrigin && target.origin !== fixedOrigin) throw new PageFetchError('blocked_target');
           let pin = pins.get(target.origin);
           if (!pin) {
             pin = pinnedAddress(target, resolve, signal);
@@ -258,28 +301,40 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
           }
           const address = await pin;
           signal.throwIfAborted();
-          if (remainingRequests <= 0 || remainingBytes <= 0) return { url };
+          if (stopOrigin) return { url };
+          if (remainingRequests <= 0) throw new PageFetchError('request_budget');
+          if (remainingBytes <= 0) throw new PageFetchError('byte_budget');
           remainingRequests--;
-          const result = await read(url, address, signal);
-          signal.throwIfAborted();
+          const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(4_000)]);
+          let result: Awaited<ReturnType<ReadPage>>;
+          try {
+            result = await read(url, address, requestSignal);
+            requestSignal.throwIfAborted();
+          } catch (error) {
+            const issue = fetchIssue(requestSignal.aborted ? requestSignal.reason : error, 'network_error');
+            record(issue);
+            if (issue === 'http_rate_limited' || issue === 'http_server_error') stopOrigin = true;
+            return { url, issue };
+          }
           if (result === null) return { url };
-          if (typeof result === 'string') return Buffer.byteLength(result) <= maxPageBytes
-            ? { url, page: { url, html: result, retrievedAt: new Date().toISOString() } } : { url };
-          url = new URL(result.location, url);
+          if (typeof result === 'string') {
+            if (Buffer.byteLength(result) > maxPageBytes) throw new PageFetchError('byte_budget');
+            return { url, page: { url, html: result, retrievedAt: new Date().toISOString() } };
+          }
+          try { url = new URL(result.location, url); } catch { throw new PageFetchError('redirect_invalid'); }
         }
-        throw new Error('Too many website redirects');
+        throw new PageFetchError('redirect_limit');
       }
       const start = publicSite(website);
       const home = await fetchPage(start);
       const origin = publicSite(home.url.href);
       checkedOrigin = origin.origin;
-      let incomplete = false;
       async function fetchPaths(paths: string[]) {
         const results = await Promise.all(paths.map(async (path): Promise<WebsitePage | undefined> => {
           try {
             return path === '/' ? home.page : (await fetchPage(new URL(path, origin), origin.origin)).page;
-          } catch {
-            incomplete = true;
+          } catch (error) {
+            record(fetchIssue(error, 'network_error'));
             return undefined;
           }
         }));
@@ -288,13 +343,14 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
 
       const landing = sameWebsiteHost(origin, start)
         ? [...new Set(dependencies.landingPaths?.filter(safeLandingPath))].slice(0, 5) : [];
-      await fetchPaths(['/', ...landing]);
+      const accessDenied = home.issue === 'http_unauthorized' || home.issue === 'http_forbidden';
+      await fetchPaths(['/', ...(stopOrigin || home.issue === 'http_unauthorized' ? [] : landing)]);
       let identity = verifyIdentity([...fetched.values()], subject);
-      if (!identity?.conflict) {
+      if (!identity?.conflict && !stopOrigin && !accessDenied) {
         await fetchPaths(identityPaths.filter((path) => path !== '/' && !landing.includes(path)));
         identity = verifyIdentity([...fetched.values()], subject);
       }
-      if (identity?.directors) {
+      if (identity?.directors && !stopOrigin && !accessDenied) {
         await fetchPaths(deepPaths);
         identity = verifyIdentity([...fetched.values()], subject);
       }
@@ -303,7 +359,11 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
           contacts: collectPublicContacts([...fetched.values()], origin.hostname.replace(/^www\./, ''), identity.directors) };
         websiteCheck = 'matched';
       } else if (identity?.conflict) websiteCheck = 'registration_conflict';
-      else if (fetched.size && !signal.aborted && !incomplete) websiteCheck = 'identity_mismatch';
+      else if (fetched.size && !signal.aborted && Object.keys(fetchIssues).every((issue) => issue === 'http_not_found')) {
+        websiteCheck = 'identity_mismatch';
+      } else if (!fetched.size && fetchIssues.http_not_found && Object.keys(fetchIssues).length === 1) {
+        websiteCheck = 'no_candidates';
+      }
       for (const [index, { url, html }] of [...fetched.values()].entries()) {
         try {
           const $ = visibleHtml(html);
@@ -316,12 +376,13 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
       }
     } catch (error) {
       // Keep registry evidence when DNS or the website is unavailable.
-      if (error instanceof Error && 'code' in error && (error.code === 'ENOTFOUND' || error.code === 'ENODATA')) {
-        websiteCheck = 'no_candidates';
-      }
+      const issue = fetchIssue(error, 'network_error');
+      record(issue);
+      if (issue === 'dns_not_found') websiteCheck = 'no_candidates';
     }
   }
   return { coverage: pages.length ? (registry.length ? 'website_and_registry' : 'website_only') :
     (registry.length ? 'registry_only' : 'none'), sources: [...registry, ...pages],
-    ...(websiteCheck && { websiteCheck }), ...(checkedOrigin && { checkedOrigin }), ...contacts };
+    ...(websiteCheck && { websiteCheck }), ...(checkedOrigin && { checkedOrigin }),
+    ...(Object.keys(fetchIssues).length && { fetchIssues }), ...contacts };
 }

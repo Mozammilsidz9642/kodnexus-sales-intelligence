@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { retryAfterSeconds } from './companies-house.js';
 import type { Rpc } from './live-discovery.js';
-import { collectResearchEvidence, publicSite, safeLandingPath, sameWebsiteHost, type EvidenceReport, type ResearchSubject } from './web-researcher.js';
+import { collectResearchEvidence, publicSite, safeLandingPath, sameWebsiteHost, type EvidenceReport, type FetchIssues, type ResearchSubject } from './web-researcher.js';
 
 type Lease = { scope_id: string; target_job_id: string; token: string };
 const resultSchema = z.object({ results: z.array(z.object({ url: z.string().max(2048) })).max(5) });
@@ -11,6 +11,7 @@ export type WebsiteDiagnostic = {
   cacheState: 'miss' | 'hit' | 'negative' | 'unavailable' | 'not_applicable';
   candidateCount: number;
   lookupOutcome: z.infer<typeof outcomes> | null;
+  fetchIssues?: FetchIssues;
 };
 
 export function websiteSearchQuery(subject: ResearchSubject, companyNumber: string) {
@@ -83,8 +84,9 @@ export async function discoverOfficialWebsite(subject: ResearchSubject, lease: L
 }): Promise<EvidenceReport | undefined> {
   const companyNumber = subject.registry.map(({ external_id }) => external_id)
     .find((id): id is string => typeof id === 'string' && /^[A-Z0-9]{1,16}$/.test(id));
+  const fetchIssues: FetchIssues = {};
   const note = (cacheState: WebsiteDiagnostic['cacheState'], candidateCount: number, lookupOutcome: WebsiteDiagnostic['lookupOutcome']) =>
-    options.onDiagnostic?.({ cacheState, candidateCount, lookupOutcome });
+    options.onDiagnostic?.({ cacheState, candidateCount, lookupOutcome, ...(Object.keys(fetchIssues).length && { fetchIssues }) });
   if (!companyNumber) {
     note('not_applicable', 0, null);
     return;
@@ -111,6 +113,9 @@ export async function discoverOfficialWebsite(subject: ResearchSubject, lease: L
     const reports = await Promise.all([...candidates].map(async ([origin, landingPaths]) => {
       checked.add(origin);
       const report = await collect({ ...subject, websiteUrl: origin }, { signal, landingPaths });
+      for (const issue of Object.keys(report.fetchIssues ?? {}) as (keyof FetchIssues)[]) {
+        fetchIssues[issue] = (fetchIssues[issue] ?? 0) + (report.fetchIssues?.[issue] ?? 0);
+      }
       if (report.websiteCheck === 'registration_conflict') conflictingOrigins.add(report.checkedOrigin ?? origin);
       const matched = report.verifiedWebsite;
       if (matched && sameWebsiteHost(new URL(origin), new URL(matched))) {
@@ -156,10 +161,12 @@ export async function discoverOfficialWebsite(subject: ResearchSubject, lease: L
       result = await verify(response.urls, AbortSignal.timeout(10_000));
     } else providerIssue = 'search_deferred';
   }
+  const searchRejectedIdentity = !fetchFailed && (identityMismatch || conflictingOrigins.size > 0);
   result ??= await verify(fallbackDomains(subject.companyName), AbortSignal.timeout(10_000));
-  const lookupOutcome = result ? 'matched' : providerIssue ? 'provider_error' : fetchFailed ? 'fetch_failed'
+  const unresolvedFetch = fetchFailed && !searchRejectedIdentity;
+  const lookupOutcome = result ? 'matched' : providerIssue ? 'provider_error' : unresolvedFetch ? 'fetch_failed'
     : identityMismatch || conflictingOrigins.size ? 'identity_mismatch' : 'no_candidates';
-  const failureDetail = result ? null : providerIssue ?? (fetchFailed ? 'page_unavailable'
+  const failureDetail = result ? null : providerIssue ?? (unresolvedFetch ? 'page_unavailable'
     : conflictingOrigins.size ? 'registration_conflict' : identityMismatch ? 'identity_not_proven' : 'no_eligible_urls');
   await lookup('save', { website: result?.verifiedWebsite ?? null, diagnostics: {
     lookupOutcome, candidateCount: checked.size, failureDetail,
