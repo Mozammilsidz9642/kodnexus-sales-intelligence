@@ -37,6 +37,64 @@ it.each(['stale', 'kill_switch'])('stops before the worker RPC on %s', async (co
   expect(rpc.mock.calls.map(([name]) => name)).not.toContain('claim_research_work');
 });
 
+it('retries a transient renewal failure and completes the scheduled research run', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ state: 'claimed', token: 'lease' }))
+    .mockRejectedValueOnce(new DOMException('Timed out', 'TimeoutError'))
+    .mockResolvedValueOnce(Response.json({ allowed: true }))
+    .mockResolvedValueOnce(Response.json({ state: 'completed' }))
+    .mockResolvedValueOnce(Response.json(true));
+  const rpc = createDiscoveryRpc('https://project.example.test', 'sb_secret_fixture', fetcher);
+  await expect(executeWorkerRun('workspace', 'research', 'scheduled', rpc,
+    (client) => client('claim_research_work', { scope_id: 'workspace' })))
+    .resolves.toEqual({ state: 'completed' });
+  expect(fetcher.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual([
+    'claim_worker_run', 'renew_worker_run', 'renew_worker_run', 'claim_research_work', 'finish_worker_run',
+  ]);
+  const [, first] = fetcher.mock.calls[1]!;
+  const [, retry] = fetcher.mock.calls[2]!;
+  expect(retry?.body).toBe(first?.body);
+  expect(retry?.signal).not.toBe(first?.signal);
+  expect(JSON.parse(String(fetcher.mock.calls[4]?.[1]?.body))).toMatchObject({ outcome: 'completed', failure: null });
+});
+
+it('interrupts immediately on a stale lease returned by Supabase', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ state: 'claimed', token: 'lease' }))
+    .mockResolvedValueOnce(Response.json({ code: '40001' }, { status: 409 }));
+  const rpc = createDiscoveryRpc('https://project.example.test', 'sb_secret_fixture', fetcher);
+  await expect(executeWorkerRun('workspace', 'research', 'scheduled', rpc,
+    (client) => client('claim_research_work', { scope_id: 'workspace' })))
+    .resolves.toEqual({ state: 'interrupted' });
+  expect(fetcher.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual(['claim_worker_run', 'renew_worker_run']);
+});
+
+it('bounds heartbeat retries across gateway failures and preserves the final error', async () => {
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response('Bad gateway', { status: 502 }))
+    .mockResolvedValueOnce(Response.json({ code: 'PGRST002' }, { status: 503 }))
+    .mockResolvedValueOnce(new Response('Gateway timeout', { status: 504 }));
+  const rpc = createDiscoveryRpc('https://project.example.test', 'sb_secret_fixture', fetcher);
+  await expect(rpc('record_scheduler_heartbeat', { scope_id: 'workspace' }))
+    .rejects.toMatchObject({ operation: 'record_scheduler_heartbeat', reason: 'http_error', httpStatus: 504 });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+it.each([[429, 'http_error'], [503, '23514'], [500, 'XX000']])('does not retry HTTP %i with %s', async (status, code) => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(code === 'http_error' ? {} : { code }, { status }));
+  const rpc = createDiscoveryRpc('https://project.example.test', 'sb_secret_fixture', fetcher);
+  await expect(rpc('record_scheduler_heartbeat', { scope_id: 'workspace' }))
+    .rejects.toMatchObject({ reason: code, httpStatus: status });
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it('does not replay a claim after an ambiguous network failure', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Fetch failed'));
+  const rpc = createDiscoveryRpc('https://project.example.test', 'sb_secret_fixture', fetcher);
+  await expect(rpc('claim_research_work', { scope_id: 'workspace' })).rejects.toMatchObject({ reason: 'request_failed' });
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
 it('records a worker failure and lets other due workers keep running', async () => {
   const rpc = vi.fn<Rpc>((route, args) => Promise.resolve(route === 'claim_worker_run'
     ? { state: 'claimed', token: 'lease', action: args.task === 'delivery' ? 'reconcile' : 'run' }

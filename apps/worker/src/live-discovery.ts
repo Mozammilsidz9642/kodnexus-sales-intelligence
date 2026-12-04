@@ -11,6 +11,15 @@ export class WorkerDatabaseError extends Error {
   }
 }
 
+const rpcRetryDelays = [400, 1_200];
+
+function isTransientRpcError(error: unknown): boolean {
+  if (!(error instanceof WorkerDatabaseError)) return false;
+  if (error.reason === 'request_failed') return error.httpStatus === undefined;
+  return (error.httpStatus === 502 || error.httpStatus === 503 || error.httpStatus === 504) &&
+    (error.reason === 'http_error' || /^PGRST00[0-3]$|^08[0-9A-Z]{3}$|^57P03$/.test(error.reason));
+}
+
 export function createDiscoveryRpc(projectUrl: string, serviceKey: string, fetcher = fetch): Rpc {
   const origin = new URL(projectUrl);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname);
@@ -20,17 +29,22 @@ export function createDiscoveryRpc(projectUrl: string, serviceKey: string, fetch
   if (!serviceKey.startsWith('sb_secret_') && !serviceKey.startsWith('eyJ')) {
     throw new Error('A Supabase server key is required');
   }
-  return async (name, args) => {
+  const request: Rpc = async (name, args) => {
     let response: Response;
     try {
       response = await fetcher(new URL(`/rest/v1/rpc/${name}`, origin), { method: 'POST',
         headers: { apikey: serviceKey, 'Content-Type': 'application/json',
           ...(serviceKey.startsWith('eyJ') ? { Authorization: `Bearer ${serviceKey}` } : {}) },
-        body: JSON.stringify(args), signal: AbortSignal.timeout(20_000), redirect: 'error' });
+        body: JSON.stringify(args), signal: AbortSignal.timeout(25_000), redirect: 'error' });
     } catch {
       throw new WorkerDatabaseError(name, 'request_failed');
     }
-    const data: unknown = await response.json().catch(() => undefined);
+    let data: unknown;
+    try {
+      data = await response.json();
+    } catch (error) {
+      if (response.ok && !(error instanceof SyntaxError)) throw new WorkerDatabaseError(name, 'request_failed');
+    }
     if (!response.ok) {
       const code = data && typeof data === 'object' && 'code' in data && typeof data.code === 'string'
         && /^(?:[0-9A-Z]{5}|PGRST[0-9]{3})$/.test(data.code) ? data.code : undefined;
@@ -43,6 +57,21 @@ export function createDiscoveryRpc(projectUrl: string, serviceKey: string, fetch
       throw new WorkerDatabaseError(name, 'invalid_response');
     }
     return data as Record<string, unknown>;
+  };
+
+  return async (name, args) => {
+    // A timeout can hide a committed write. Only replay lease renewal and heartbeat.
+    if (name === 'renew_worker_run' || name === 'record_scheduler_heartbeat') {
+      for (const delay of rpcRetryDelays) {
+        try {
+          return await request(name, args);
+        } catch (error) {
+          if (!isTransientRpcError(error)) throw error;
+          await sleep(delay);
+        }
+      }
+    }
+    return request(name, args);
   };
 }
 
