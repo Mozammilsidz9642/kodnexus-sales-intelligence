@@ -17,8 +17,8 @@ export function createDiscoveryRoutes(resolveActor?: ResolveActor) {
 
   routes.get('/discovery', withRole, requireLiveWorkspace, readPipeline({
     sources: { table: 'data_sources', columns: sourceColumns },
-    jobs: { table: 'discovery_jobs', newestBy: 'updated_at', columns: 'id,campaign_id,status,current_stage,progress_pct,is_paused_manually,error_message,next_attempt_at' },
-    campaigns: { table: 'campaigns', columns: 'id,name,status,icp_id,offering_id,discovery_mode,is_paused_manually' },
+    jobs: { table: 'discovery_jobs', newestBy: 'updated_at', columns: 'id,campaign_id,status,current_stage,progress_pct,is_paused_manually,error_message,next_attempt_at,strategy:config_snapshot_json->>discoveryStrategy' },
+    campaigns: { table: 'campaigns', columns: 'id,name,status,icp_id,offering_id,discovery_mode,discovery_strategy,is_paused_manually' },
     leads: leadRead,
   }));
   routes.post('/discovery/sources', withRole, requireLiveWorkspace, managers, writePipeline(source));

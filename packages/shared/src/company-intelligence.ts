@@ -54,6 +54,7 @@ export const icpProfileSchema = icpFiltersSchema.extend({
 });
 
 export const DISCOVERY_MODES = ['Automatic', 'Manual', 'Hybrid'] as const;
+export const DISCOVERY_STRATEGIES = ['registry_first', 'web_first'] as const;
 export const CAMPAIGN_STATUSES = ['Draft', 'Active', 'Paused', 'Archived'] as const;
 
 export const campaignSchema = z.strictObject({
@@ -61,6 +62,8 @@ export const campaignSchema = z.strictObject({
   icpId: z.uuid(),
   offeringId: z.uuid(),
   discoveryMode: z.enum(DISCOVERY_MODES),
+  discoveryStrategy: z.enum(DISCOVERY_STRATEGIES).optional(),
+  webFirstLocality: z.string().trim().min(1).max(80).nullable().optional(),
   dailyTarget: z.number().int().positive().max(2_147_483_647),
   status: z.enum(CAMPAIGN_STATUSES).default('Draft'),
 });

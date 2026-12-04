@@ -44,7 +44,7 @@ function asAuthenticated(db, userId, verify) {
   });
 }
 
-test('Supabase database migrations 0001–0021', async (t) => {
+test('Supabase database migrations 0001–0022', async (t) => {
   const db = new PGlite('memory://');
   t.after(() => db.close());
 
@@ -64,6 +64,7 @@ test('Supabase database migrations 0001–0021', async (t) => {
   await applySql(db, '../migrations/0019_contact_mx_validation.sql');
   await applySql(db, '../migrations/0020_pipeline_orchestration_polish.sql');
   await applySql(db, '../migrations/0021_website_discovery_diagnostics.sql');
+  await applySql(db, '../migrations/0022_web_first_discovery.sql');
   const { rows: [workspaceA, workspaceB] } = await db.query('select * from fixture_ids order by label');
 
   await t.test('OTP acceptance binds a verified invite and a revoked token loses RLS access immediately', async () => {
@@ -1129,6 +1130,86 @@ test('Supabase database migrations 0001–0021', async (t) => {
     assert.equal((await call(b, 'reserve')).state, 'deferred');
     await db.exec("update kodnexus_private.website_search_budget set credit_month = (credit_month - interval '1 month')::date");
     assert.equal((await call(b, 'reserve')).state, 'reserved');
+  });
+
+  await t.test('Web-First stamps saved strategy, shares search budget, and skips conflicting domain ownership', async () => {
+    const a = workspaceA;
+    const b = workspaceB;
+    const enqueue = async (workspace, strategy) => {
+      const { workspace_id: scope, campaign_id: campaign } = workspace;
+      await db.query("update public.discovery_jobs set status = 'completed', lease_token = null, lease_expires_at = null where workspace_id = $1", [scope]);
+      await db.query("update public.data_sources set quota_limit = null where workspace_id = $1 and provider_key = 'companies_house'", [scope]);
+      await asAuthenticated(db, workspace.user_id, (tx) => tx.query(
+        "update public.campaigns set discovery_strategy = $1, web_first_locality = 'Cardiff', status = 'Active' where id = $2", [strategy, campaign]));
+      const { rows: [job] } = await asAuthenticated(db, workspace.user_id, (tx) => tx.query(
+        "insert into public.discovery_jobs (workspace_id,campaign_id,trigger_type,config_snapshot_json) values ($1,$2,'manual'," +
+        " (select jsonb_build_object('icpId',icp_id,'offeringId',offering_id,'excludeIndiaDefault',true,'excludeIndia',true," +
+        " 'countries',jsonb_build_array('United Kingdom'),'discoveryStrategy','registry_first','usableSources'," +
+        " jsonb_build_array(jsonb_build_object('providerKey','companies_house','countries',jsonb_build_array('United Kingdom'))))" +
+        " from public.campaigns where id = $2)) returning id,config_snapshot_json", [scope, campaign]));
+      assert.equal(job.config_snapshot_json.discoveryStrategy, strategy);
+      return job;
+    };
+    const rpc = (name, args) => db.transaction(async (tx) => {
+      await tx.exec('set local role service_role');
+      const placeholders = args.map((_, index) => '$' + (index + 1)).join(',');
+      return (await tx.query('select public.' + name + '(' + placeholders + ') as result', args)).rows[0].result;
+    });
+    const { rows: [owner] } = await db.query("insert into public.leads (workspace_id,campaign_id,company_name,website_url,normalized_domain,country)" +
+      " values ($1,$2,'Existing domain owner','https://existing-web-first.test','existing-web-first.test','United Kingdom') returning id",
+      [a.workspace_id, a.campaign_id]);
+    await db.query("insert into public.lead_source_records (workspace_id,lead_id,provider_key,external_id) values ($1,$2,'companies_house','00220000')",
+      [a.workspace_id, owner.id]);
+    await enqueue(a, 'web_first');
+    await enqueue(b, 'web_first');
+    await db.exec("update kodnexus_private.website_search_budget set reserved_searches = 899, next_request_at = '-infinity'");
+    const claim = await rpc('claim_discovery_work', [a.workspace_id]);
+    assert.equal(claim.snapshot.discoveryStrategy, 'web_first');
+    assert.equal(claim.snapshot.webFirstLocality, 'Cardiff');
+    const lease = [a.workspace_id, claim.jobId, claim.leaseToken, claim.revision];
+    const reserveSql = 'select public.reserve_web_first_search($1,$2,$3,$4)';
+    await assert.rejects(asAuthenticated(db, a.user_id, (tx) => tx.query(reserveSql, lease)), { code: '42501' });
+    await assert.rejects(rpc('reserve_web_first_search', [b.workspace_id, ...lease.slice(1)]), { code: '40001' });
+    const reservation = await rpc('reserve_web_first_search', lease);
+    assert.equal(reservation.state, 'reserved');
+    lease[3] = reservation.revision;
+    await assert.rejects(rpc('reserve_web_first_search', lease), { code: '23514' });
+
+    const otherClaim = await rpc('claim_discovery_work', [b.workspace_id]);
+    assert.equal((await rpc('reserve_web_first_search', [b.workspace_id, otherClaim.jobId, otherClaim.leaseToken, otherClaim.revision])).state,
+      'queued');
+    const key = 'f'.repeat(64);
+    for (let i = 0; i < 4; i++) {
+      await db.exec("update kodnexus_private.discovery_provider_pacing set next_request_at = '-infinity'");
+      assert.equal((await rpc('reserve_web_first_registry_request', [...lease, key])).state, 'reserved');
+    }
+    const candidate = (externalId, normalizedDomain) => ({
+      externalId, normalizedDomain, companyName: 'Verified fixture ' + externalId, websiteUrl: 'https://' + normalizedDomain,
+      websiteSourceUrl: 'https://' + normalizedDomain + '/legal', sicCodes: ['62012'],
+    });
+    const valid = candidate('00220004', 'new-web-first.test');
+    await assert.rejects(rpc('persist_discovery_page', [...lease,
+      JSON.stringify([{ ...valid, websiteSourceUrl: 'https://another.test/legal' }]), 1, true]), { code: '23514' });
+    const saved = await rpc('persist_discovery_page', [...lease, JSON.stringify([
+      candidate('00220001', 'shared-web-first.test'), candidate('00220002', 'shared-web-first.test'),
+      candidate('00220003', 'existing-web-first.test'), valid,
+    ]), 4, true]);
+    assert.equal(saved.state, 'completed');
+    assert.equal(saved.domainConflicts, 3);
+    assert.equal(saved.checkpoint.imported, 1);
+    assert.equal(saved.checkpoint.webFirstRegistryRequests, 4);
+    const visible = (workspace) => asAuthenticated(db, workspace.user_id, (tx) => tx.query(
+      "select provider_key,s.external_id,l.normalized_domain,l.pipeline_stage,l.legal_eligibility from public.lead_source_records s" +
+      " join public.leads l on (l.workspace_id,l.id) = (s.workspace_id,s.lead_id) where s.external_id in " +
+      " ('00220001','00220002','00220003','00220004') order by provider_key"));
+    const { rows } = await visible(a);
+    assert.deepEqual(rows.map((row) => row.provider_key), ['companies_house', 'tavily_web_first']);
+    assert.ok(rows.every((row) => row.external_id === valid.externalId && row.normalized_domain === valid.normalizedDomain &&
+      row.pipeline_stage === 'Contact Pending' && row.legal_eligibility === 'Unknown'));
+    assert.equal((await visible(b)).rows.length, 0);
+    const { rows: [stored] } = await db.query("select metadata_json->>'webFirstProofUrl' as proof from public.lead_source_records " +
+      "where workspace_id = $1 and provider_key = 'companies_house' and external_id = $2", [a.workspace_id, valid.externalId]);
+    assert.equal(stored.proof, valid.websiteSourceUrl);
   });
 
   await t.test('scheduler heartbeat is scoped and service-only', async () => {

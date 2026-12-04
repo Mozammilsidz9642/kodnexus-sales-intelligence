@@ -1,4 +1,4 @@
-import { CAMPAIGN_STATUSES, DISCOVERY_MODES } from '@kodnexus/shared';
+import { CAMPAIGN_STATUSES, DISCOVERY_MODES, DISCOVERY_STRATEGIES } from '@kodnexus/shared';
 import { useState, type FormEvent } from 'react';
 import { Catalog, FieldSelect, fieldList, fieldNumber, fieldText } from './CompanyFields.js';
 import type { CompanyChange, IdealCustomer, Offering, SavedCampaign } from './model.js';
@@ -114,6 +114,7 @@ export function CampaignPanel({
     const form = new FormData(event.currentTarget);
     const id = selected?.id ?? crypto.randomUUID();
     const discoveryMode = DISCOVERY_MODES.find((mode) => mode === fieldText(form, 'discoveryMode'));
+    const discoveryStrategy = DISCOVERY_STRATEGIES.find((strategy) => strategy === fieldText(form, 'discoveryStrategy'));
     const status = CAMPAIGN_STATUSES.find((value) => value === fieldText(form, 'status'));
     if (!discoveryMode || !status) return;
     onChange({
@@ -124,6 +125,8 @@ export function CampaignPanel({
         icpId: fieldText(form, 'icpId'),
         offeringId: fieldText(form, 'offeringId'),
         discoveryMode,
+        discoveryStrategy,
+        webFirstLocality: fieldText(form, 'webFirstLocality') || null,
         status,
         dailyTarget: fieldNumber(form, 'dailyTarget'),
       },
@@ -171,6 +174,17 @@ export function CampaignPanel({
             <label>
               Daily target
               <input type="number" name="dailyTarget" min={1} max={2_147_483_647} step={1} required defaultValue={selected?.dailyTarget} />
+            </label>
+            <label>
+              Discovery strategy
+              <FieldSelect name="discoveryStrategy" defaultValue={selected?.discoveryStrategy ?? 'registry_first'}>
+                <option value="registry_first">Registry-First (Companies House)</option>
+                <option value="web_first">Web-First (UK Web + Registry Verification)</option>
+              </FieldSelect>
+            </label>
+            <label>
+              UK locality for Web-First (optional)
+              <input name="webFirstLocality" maxLength={80} defaultValue={selected?.webFirstLocality ?? ''} />
             </label>
             <label>
               Status

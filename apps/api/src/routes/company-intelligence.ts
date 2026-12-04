@@ -59,10 +59,12 @@ const resources = {
       return { name, min_opportunity_score: minOpportunityScore, min_confidence_score: minConfidenceScore, filters_json: filters };
     } },
   campaigns: { table: 'campaigns', schema: campaignSchema,
-    columns: 'id, name, icp_id, offering_id, discovery_mode, daily_target, status',
+    columns: 'id, name, icp_id, offering_id, discovery_mode, discovery_strategy, web_first_locality, daily_target, status',
     fields: (input: unknown) => {
-      const { name, icpId, offeringId, discoveryMode, dailyTarget, status } = campaignSchema.parse(input);
-      return { name, icp_id: icpId, offering_id: offeringId, discovery_mode: discoveryMode, daily_target: dailyTarget, status };
+      const { name, icpId, offeringId, discoveryMode, discoveryStrategy, webFirstLocality, dailyTarget, status } = campaignSchema.parse(input);
+      return { name, icp_id: icpId, offering_id: offeringId, discovery_mode: discoveryMode, daily_target: dailyTarget, status,
+        ...(discoveryStrategy !== undefined && { discovery_strategy: discoveryStrategy }),
+        ...(webFirstLocality !== undefined && { web_first_locality: webFirstLocality }) };
     } },
 } as const;
 
@@ -131,7 +133,9 @@ export function createCompanyIntelligenceRoutes({
         description: item.description, targetIndustries: item.target_industries, isActive: item.is_active })),
       icps: savedIcps,
       campaigns: (campaigns.data ?? []).map((item) => ({ id: item.id, name: item.name, icpId: item.icp_id,
-        offeringId: item.offering_id, discoveryMode: item.discovery_mode, dailyTarget: item.daily_target, status: item.status })),
+        offeringId: item.offering_id, discoveryMode: item.discovery_mode, dailyTarget: item.daily_target, status: item.status,
+        ...(item.discovery_strategy !== undefined && { discoveryStrategy: item.discovery_strategy }),
+        ...(item.web_first_locality !== undefined && { webFirstLocality: item.web_first_locality }) })),
     } });
   });
 

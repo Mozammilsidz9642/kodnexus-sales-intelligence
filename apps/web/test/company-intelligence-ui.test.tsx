@@ -173,14 +173,18 @@ describe('Company & Campaigns', () => {
     expect(icpId).toBeTruthy();
     expect(offeringId).toBeTruthy();
     expect(field<HTMLSelectElement>('Campaign editor', 'status').value).toBe('Draft');
+    expect(field<HTMLSelectElement>('Campaign editor', 'discoveryStrategy').value).toBe('registry_first');
 
     fill('Campaign editor', { name: 'UK manufacturing', dailyTarget: '8', icpId: icpId!, offeringId: offeringId! });
     submit('Campaign editor');
     expect(find('.company-record').textContent).toContain('Draft');
-    fill('Campaign editor', { discoveryMode: 'Hybrid', status: 'Paused' });
+    fill('Campaign editor', { discoveryMode: 'Hybrid', discoveryStrategy: 'web_first', webFirstLocality: 'Cardiff', status: 'Paused' });
     submit('Campaign editor');
     expect(find('.company-record').textContent).toContain('Paused · Hybrid');
     expect(container.querySelectorAll('.company-record')).toHaveLength(1);
+    click('.company-record');
+    expect(field<HTMLSelectElement>('Campaign editor', 'discoveryStrategy').value).toBe('web_first');
+    expect(field<HTMLInputElement>('Campaign editor', 'webFirstLocality').value).toBe('Cardiff');
   });
 
   it('blocks Viewer mutations while allowing a saved record to be read', () => {

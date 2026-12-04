@@ -43,7 +43,7 @@ function fallbackDomains(name: string) {
     ? ['co.uk', 'com', 'uk', 'io'].map((suffix) => `https://${stem}.${suffix}`) : [];
 }
 
-async function search(key: string, query: string, fetcher: typeof fetch) {
+export async function searchWeb(key: string, query: string, fetcher: typeof fetch) {
   const response = await fetcher('https://api.tavily.com/search', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5_000),
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -152,7 +152,7 @@ export async function discoverOfficialWebsite(subject: ResearchSubject, lease: L
     const reservation = await lookup('reserve');
     if (reservation.state !== 'reserved' && reservation.state !== 'deferred') return useCache(reservation);
     if (reservation.state === 'reserved') {
-      const response = await search(apiKey, websiteSearchQuery(subject, companyNumber), fetcher)
+      const response = await searchWeb(apiKey, websiteSearchQuery(subject, companyNumber), fetcher)
         .catch(() => ({ urls: [], backoff: 300 }));
       if (response.backoff !== undefined) {
         providerIssue = 'search_failed';

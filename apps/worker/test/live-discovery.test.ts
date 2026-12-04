@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { DiscoveryError, fetchCompaniesHousePage } from '../src/companies-house.js';
 import { createDiscoveryRpc, runLiveDiscovery } from '../src/live-discovery.js';
+import type { fetchWebFirstPage } from '../src/web-first-discovery.js';
 
 const claim = { state: 'running', jobId: 'job', leaseToken: 'lease', revision: 7, checkpoint: { offset: 25 },
   snapshot: { countries: ['United Kingdom'], industries: ['Software'],
@@ -33,6 +34,29 @@ it('makes zero provider requests when the queue is empty or the reservation paus
   for (const state of ['idle', 'paused']) {
     await expect(runLiveDiscovery('workspace', 'key', { rpc, fetchPage })).resolves.toEqual({ state });
   }
+  expect(fetchPage).not.toHaveBeenCalled();
+});
+
+it('reserves each Web-First provider before the corresponding call and saves with the search revision', async () => {
+  const rpc = vi.fn<Rpc>().mockResolvedValueOnce({ ...claim, snapshot: { ...claim.snapshot, discoveryStrategy: 'web_first' } })
+    .mockResolvedValueOnce({ state: 'reserved', revision: 8 })
+    .mockResolvedValueOnce({ state: 'reserved' })
+    .mockResolvedValueOnce({ state: 'completed' });
+  const fetchPage = vi.fn<typeof fetchCompaniesHousePage>();
+  const fetchProfile = vi.fn().mockResolvedValue(null);
+  const fetchWebPage = vi.fn<typeof fetchWebFirstPage>().mockImplementation(async (_target, options) => {
+    await options.registry('00000123', ['62012']);
+    return { candidates: [], scanned: 1, exhausted: true };
+  });
+  await expect(runLiveDiscovery('workspace', 'registry-fixture', {
+    rpc, tavilyKey: 'tavily-fixture', fetchWebPage, fetchProfile, fetchPage,
+  })).resolves.toEqual({ state: 'completed' });
+  expect(rpc.mock.calls.map(([name]) => name)).toEqual([
+    'claim_discovery_work', 'reserve_web_first_search', 'reserve_web_first_registry_request', 'persist_discovery_page',
+  ]);
+  expect(fetchWebPage.mock.invocationCallOrder[0]).toBeGreaterThan(rpc.mock.invocationCallOrder[1]!);
+  expect(fetchProfile.mock.invocationCallOrder[0]).toBeGreaterThan(rpc.mock.invocationCallOrder[2]!);
+  expect(rpc.mock.lastCall?.[1]).toMatchObject({ expected_revision: 8, scanned: 1, exhausted: true });
   expect(fetchPage).not.toHaveBeenCalled();
 });
 

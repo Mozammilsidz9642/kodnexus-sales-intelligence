@@ -57,11 +57,13 @@ export function LiveDiscovery({ session, onManageCampaigns }: ViewProps & { onMa
           <div className="panel-heading"><h2>Discovery jobs</h2><button type="button" className="button button-quiet" onClick={state.reload}>Refresh</button></div>
           <p>Jobs use the campaign’s saved ICP, active offering, and enabled sources.</p>
           {!eligible.length && <button className="button button-quiet" type="button" onClick={onManageCampaigns}>Manage campaigns</button>}
-          <PipelineForm fields={[link('campaignId', 'Active campaign', rowChoices(eligible, 'name'))]}
+          <PipelineForm fields={[link('campaignId', 'Active campaign', rowChoices(eligible.map((row) =>
+            row.discovery_strategy === 'web_first' ? { ...row, name: String(row.name) + ' · Web-First' } : row), 'name'))]}
             disabled={!operator || !eligible.length} action="Queue discovery job"
             onSave={(values) => state.save('POST', 'jobs', values)} />
           {jobs.length === 0 ? <p className="panel-message">No discovery jobs yet.</p> : <ul className="live-pipeline-list">
             {jobs.map((job) => <li key={job.id}><div><strong>{String(campaigns.find((row) => row.id === job.campaign_id)?.name ?? 'Discovery job')}</strong>
+              {job.strategy === 'web_first' && <p>Web-First (UK Web + Registry Verification)</p>}
               <p>{String(job.status)} · {String(job.progress_pct)}%{job.is_paused_manually ? ' · Pause requested' : ''}</p>
               {typeof job.current_stage === 'string' && job.current_stage !== job.status && <p>{job.current_stage.replaceAll('_', ' ')}</p>}</div>
               {typeof job.error_message === 'string' && <p>{job.error_message}</p>}

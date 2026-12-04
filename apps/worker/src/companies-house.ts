@@ -133,6 +133,56 @@ export async function fetchCompaniesHouseOfficers(apiKey: string, companyNumber:
   });
 }
 
+export const ukCompanyNumber = /^(?:[0-9]{8}|[A-Z]{2}[0-9]{6})$/;
+
+export async function fetchCompaniesHouseProfile(apiKey: string, number: string, sicCodes: readonly string[], fetcher = fetch) {
+  if (!apiKey.trim() || !ukCompanyNumber.test(number)) throw new DiscoveryError('worker_error');
+  const url = new URL('/company/' + number, searchEndpoint);
+  let row: Record<string, unknown>;
+  try {
+    const response = await fetcher(url, { headers: { Accept: 'application/json',
+      Authorization: 'Basic ' + Buffer.from(apiKey + ':').toString('base64') },
+    signal: AbortSignal.timeout(6_000), redirect: 'error' });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      if (response.status === 404) return null;
+      if (response.status === 429) throw new DiscoveryError('provider_rate_limited', retryAfterSeconds(response.headers.get('Retry-After')));
+      if (response.status === 408 || response.status >= 500) throw new DiscoveryError('provider_unavailable', 15);
+      throw new DiscoveryError('provider_rejected');
+    }
+    row = object(await readPage(response));
+  } catch (error) {
+    if (error instanceof DiscoveryError) throw error;
+    throw new DiscoveryError('provider_unavailable', 15);
+  }
+  if (row.company_number !== number || row.company_status !== 'active' ||
+    !['england-wales', 'england', 'wales', 'scotland', 'northern-ireland', 'united-kingdom'].includes(String(row.jurisdiction)) ||
+    ['oversea-company', 'registered-overseas-entity', 'uk-establishment'].includes(String(row.type))) return null;
+  return activeCandidate(row, sicCodes);
+}
+
+function activeCandidate(row: Record<string, unknown>, sicCodes: readonly string[]): CompanyCandidate | null {
+  const externalId = text(row.company_number)?.toUpperCase();
+  const companyName = text(row.company_name);
+  if (!externalId || !/^[A-Z0-9]{1,16}$/.test(externalId) || !companyName) throw new DiscoveryError('invalid_provider_response');
+  if (row.company_status !== 'active') return null;
+  if (row.company_type === 'oversea-company' || row.company_type === 'registered-overseas-entity' || row.company_type === 'uk-establishment') return null;
+  const codes = Array.isArray(row.sic_codes) ? row.sic_codes.filter((code): code is string => typeof code === 'string' && /^[0-9]{5}$/.test(code)) : [];
+  if (sicCodes.length && !codes.some((code) => sicCodes.includes(code))) return null;
+  const address = row.registered_office_address ? object(row.registered_office_address) : {};
+  const country = text(address.country)?.toLowerCase();
+  if (country && !['united kingdom', 'uk', 'great britain', 'england', 'scotland', 'wales', 'northern ireland', 'not specified'].includes(country)) return null;
+  const street = text(address.address_line_1)?.normalize('NFKC').replace(/\s+/g, ' ').trim();
+  const postcode = text(address.postal_code)?.normalize('NFKC').toUpperCase().replace(/\s/g, '');
+  return { externalId, companyName, websiteUrl: null, email: null, region: text(address.region),
+    city: text(address.locality), industry: codes[0] ? `SIC ${codes[0]}` : null, sicCodes: codes,
+    ...(street && street.length <= 160 && { registered_office_street: street }),
+    ...(postcode && /^(?:GIR0AA|[A-Z]{1,2}\d[A-Z\d]?\d[A-Z]{2})$/.test(postcode) && {
+      registered_office_postcode: postcode.replace(/(.{3})$/, ' $1'),
+    }),
+  };
+}
+
 export async function fetchCompaniesHousePage(apiKey: string, offset: number, sicCodes: readonly string[], fetcher = fetch) {
   if (!apiKey.trim() || !Number.isSafeInteger(offset) || offset < 0 || offset > 50) throw new DiscoveryError('worker_error');
   const url = new URL(searchEndpoint);
@@ -162,26 +212,8 @@ export async function fetchCompaniesHousePage(apiKey: string, offset: number, si
   if (!Array.isArray(data.items) || data.items.length > companiesHousePageSize) throw new DiscoveryError('invalid_provider_response');
   const candidates: CompanyCandidate[] = [];
   for (const result of data.items) {
-    const row = object(result);
-    const externalId = text(row.company_number)?.toUpperCase();
-    const companyName = text(row.company_name);
-    if (!externalId || !/^[A-Z0-9]{1,16}$/.test(externalId) || !companyName) throw new DiscoveryError('invalid_provider_response');
-    if (row.company_status !== 'active') continue;
-    if (row.company_type === 'oversea-company' || row.company_type === 'registered-overseas-entity' || row.company_type === 'uk-establishment') continue;
-    const codes = Array.isArray(row.sic_codes) ? row.sic_codes.filter((code): code is string => typeof code === 'string' && /^[0-9]{5}$/.test(code)) : [];
-    if (sicCodes.length && !codes.some((code) => sicCodes.includes(code))) continue;
-    const address = row.registered_office_address ? object(row.registered_office_address) : {};
-    const country = text(address.country)?.toLowerCase();
-    if (country && !['united kingdom', 'uk', 'great britain', 'england', 'scotland', 'wales', 'northern ireland', 'not specified'].includes(country)) continue;
-    const street = text(address.address_line_1)?.normalize('NFKC').replace(/\s+/g, ' ').trim();
-    const postcode = text(address.postal_code)?.normalize('NFKC').toUpperCase().replace(/\s/g, '');
-    candidates.push({ externalId, companyName, websiteUrl: null, email: null, region: text(address.region),
-      city: text(address.locality), industry: codes[0] ? `SIC ${codes[0]}` : null, sicCodes: codes,
-      ...(street && street.length <= 160 && { registered_office_street: street }),
-      ...(postcode && /^(?:GIR0AA|[A-Z]{1,2}\d[A-Z\d]?\d[A-Z]{2})$/.test(postcode) && {
-        registered_office_postcode: postcode.replace(/(.{3})$/, ' $1'),
-      }),
-    });
+    const candidate = activeCandidate(object(result), sicCodes);
+    if (candidate) candidates.push(candidate);
   }
   const scanned = data.items.length;
   return { candidates, scanned, exhausted: scanned < companiesHousePageSize ||

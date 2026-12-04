@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { companiesHouseSicCodes, DiscoveryError, fetchCompaniesHousePage } from './companies-house.js';
+import { companiesHouseSicCodes, DiscoveryError, fetchCompaniesHousePage, fetchCompaniesHouseProfile } from './companies-house.js';
 import { normalizeDomain } from './dedup.js';
+import { fetchWebFirstPage, webFirstTarget } from './web-first-discovery.js';
 
 export type Rpc = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
@@ -77,6 +78,10 @@ export function createDiscoveryRpc(projectUrl: string, serviceKey: string, fetch
 
 export class StaleLease extends Error {}
 
+class DiscoveryReleased extends Error {
+  constructor(readonly result: Record<string, unknown>) { super('Discovery lease released'); }
+}
+
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid discovery database response');
   return value as Record<string, unknown>;
@@ -89,8 +94,10 @@ function count(value: unknown): number {
 
 export async function runLiveDiscovery(workspaceId: string, apiKey: string, dependencies: {
   rpc: Rpc; fetchPage?: typeof fetchCompaniesHousePage; wait?: (ms: number) => Promise<unknown>;
+  tavilyKey?: string; fetchWebPage?: typeof fetchWebFirstPage; fetchProfile?: typeof fetchCompaniesHouseProfile;
 }) {
-  const { rpc, fetchPage = fetchCompaniesHousePage, wait = sleep } = dependencies;
+  const { rpc, fetchPage = fetchCompaniesHousePage, wait = sleep, tavilyKey,
+    fetchWebPage = fetchWebFirstPage, fetchProfile = fetchCompaniesHouseProfile } = dependencies;
   const claim = await rpc('claim_discovery_work', { scope_id: workspaceId });
   if (claim.state === 'failed') return { ...claim, reason: 'retry_budget_exhausted' };
   if (claim.state !== 'running') return claim;
@@ -98,17 +105,41 @@ export async function runLiveDiscovery(workspaceId: string, apiKey: string, depe
   const lease = { scope_id: workspaceId, target_job_id: claim.jobId, token: claim.leaseToken, expected_revision: count(claim.revision) };
   const credentialHash = createHash('sha256').update(apiKey).digest('hex');
   let checkpoint = record(claim.checkpoint);
+  async function reserveRegistry(operation: 'reserve_discovery_request' | 'reserve_web_first_registry_request') {
+    let reservation = await rpc(operation, { ...lease, credential_hash: credentialHash });
+    for (let retry = 0; reservation.state === 'wait' && retry < 5; retry++) {
+      const delay = count(reservation.waitMs);
+      if (delay > 2_000) throw new Error('Invalid discovery pacing delay');
+      await wait(delay);
+      reservation = await rpc(operation, { ...lease, credential_hash: credentialHash });
+    }
+    if (reservation.state === 'wait') throw new DiscoveryError('provider_unavailable', 15);
+    return reservation;
+  }
   try {
-    const sicCodes = companiesHouseSicCodes(record(claim.snapshot));
+    const snapshot = record(claim.snapshot);
+    if (snapshot.discoveryStrategy === 'web_first') {
+      if (!tavilyKey) throw new DiscoveryError('provider_rejected');
+      const target = webFirstTarget(snapshot);
+      const reservation = await rpc('reserve_web_first_search', lease);
+      if (reservation.state !== 'reserved') return reservation;
+      lease.expected_revision = count(reservation.revision);
+      const page = await fetchWebPage(target, {
+        apiKey: tavilyKey,
+        registry: async (number, codes) => {
+          const permission = await reserveRegistry('reserve_web_first_registry_request');
+          if (permission.state !== 'reserved') throw new DiscoveryReleased(permission);
+          return fetchProfile(apiKey, number, codes);
+        },
+        onSearchBackoff: async (seconds) => {
+          throw new DiscoveryReleased(await rpc('reserve_web_first_search', { ...lease, retry_seconds: seconds }));
+        },
+      });
+      return await rpc('persist_discovery_page', { ...lease, ...page });
+    }
+    const sicCodes = companiesHouseSicCodes(snapshot);
     for (let page = 0; page < 3; page++) {
-      let reservation = await rpc('reserve_discovery_request', { ...lease, credential_hash: credentialHash });
-      for (let retry = 0; reservation.state === 'wait' && retry < 5; retry++) {
-        const delay = count(reservation.waitMs);
-        if (delay > 2_000) throw new Error('Invalid discovery pacing delay');
-        await wait(delay);
-        reservation = await rpc('reserve_discovery_request', { ...lease, credential_hash: credentialHash });
-      }
-      if (reservation.state === 'wait') throw new DiscoveryError('provider_unavailable', 15);
+      const reservation = await reserveRegistry('reserve_discovery_request');
       if (reservation.state !== 'reserved') return reservation;
       lease.expected_revision = count(reservation.revision);
       const result = await fetchPage(apiKey, count(checkpoint.offset ?? 0), sicCodes);
@@ -120,6 +151,7 @@ export async function runLiveDiscovery(workspaceId: string, apiKey: string, depe
     }
     throw new Error('Unexpected page limit response');
   } catch (error) {
+    if (error instanceof DiscoveryReleased) return error.result;
     if (error instanceof StaleLease) return { state: 'stale_lease' };
     const failure = error instanceof DiscoveryError ? error : new DiscoveryError('worker_error', 15);
     try {

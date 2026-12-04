@@ -24,6 +24,9 @@ const excludedHosts = [
   'gov.uk', 'linkedin.com', 'facebook.com', 'x.com', 'twitter.com', 'instagram.com', 'youtube.com',
   'crunchbase.com', 'endole.co.uk', 'companycheck.co.uk', 'duedil.com', 'opencorporates.com',
   'yelp.co.uk', 'yelp.com', 'yell.com', 'companieshouse.co.uk', 'companieshouse.com', 'northdata.com',
+  'indeed.com', 'glassdoor.co.uk', 'glassdoor.com', 'reed.co.uk', 'totaljobs.com', 'ziprecruiter.com',
+  'clutch.co', 'goodfirms.co', 'sortlist.co.uk', 'upwork.com', 'fiverr.com', 'freelancer.com',
+  'amazon.co.uk', 'amazon.com', 'ebay.co.uk', 'ebay.com', 'etsy.com', 'tiktok.com', 'threads.net',
 ];
 
 type Address = { address: string; family: number };
@@ -57,6 +60,7 @@ export type EvidenceReport = {
   websiteCheck?: 'matched' | 'no_candidates' | 'identity_mismatch' | 'registration_conflict' | 'fetch_failed';
   checkedOrigin?: string;
   fetchIssues?: FetchIssues;
+  registrationEvidence?: { number: string; source: string }[];
 };
 
 export function safeLandingPath(path: string): boolean {
@@ -216,7 +220,19 @@ function directorNames(metadata: { officers?: unknown } | undefined) {
   });
 }
 
-function verifyIdentity(pages: WebsitePage[], subject: ResearchSubject) {
+function visibleIdentity({ html }: WebsitePage) {
+  const $ = visibleHtml(html);
+  $('p, div, li, br, section, footer, h1, h2, h3').append(' ');
+  return $('body').text().replace(/\s+/g, ' ');
+}
+
+function labeledNumbers(text: string) {
+  return [...text.matchAll(
+    /\b(?:CRN\b|(?:(?:companies\s+house|company(?:\s+registration)?|registration|registered(?:\s+in\s+(?:england(?:\s+and\s+wales)?|scotland|wales|northern\s+ireland))?)\s+(?:number\b|no\b\.?|#)))\s*:?\s*([A-Z0-9]{1,16})(?![A-Z0-9-])/gi,
+  )].flatMap((match) => match[1] ? [match[1].toUpperCase()] : []);
+}
+
+function verifyIdentity(pages: WebsitePage[], subject: ResearchSubject, requireRegisteredName = false) {
   const registry = subject.registry.find((record): record is typeof record & { external_id: string } =>
     typeof record.external_id === 'string' && /^[A-Z0-9]{1,16}$/.test(record.external_id));
   const origin = pages[0]?.url;
@@ -232,15 +248,12 @@ function verifyIdentity(pages: WebsitePage[], subject: ResearchSubject) {
   const locality = [office?.locality, subject.city].map(identityText);
   const postcode = identityText(metadata?.registered_office_postcode ?? office?.postal_code ?? office?.postcode ?? metadata?.postcode).replace(/ /g, '');
   const legalName = identityText(subject.companyName);
-  const identityPages = pages.map(({ html }) => {
-    const $ = visibleHtml(html);
-    $('p, div, li, br, section, footer, h1, h2, h3').append(' ');
-    return $('body').text().replace(/\s+/g, ' ');
-  });
-  const registrationNumbers = identityPages.flatMap((page) => [...page.matchAll(
-    /\b(?:CRN\b|(?:(?:companies\s+house|company(?:\s+registration)?|registration|registered(?:\s+in\s+(?:england(?:\s+and\s+wales)?|scotland|wales|northern\s+ireland))?)\s+(?:number\b|no\b\.?|#)))\s*:?\s*([A-Z0-9]{1,16})(?![A-Z0-9-])/gi,
-  )].map((match) => match[1]?.toUpperCase()).filter((value) => value === registry.external_id || /\d/.test(value ?? '')));
+  const identityPages = pages.map(visibleIdentity);
+  const registrationNumbers = identityPages.flatMap(labeledNumbers)
+    .filter((value) => value === registry.external_id || /\d/.test(value));
   if (registrationNumbers.some((number) => number !== registry.external_id)) return { conflict: true } as const;
+  if (requireRegisteredName && (!registrationNumbers.length ||
+    !identityPages.some((page) => hasPhrase(identityText(page), legalName)))) return;
   if (registrationNumbers.length) return { directors };
   const signals = identityPages.map((body) => {
     const page = identityText(body);
@@ -259,7 +272,8 @@ function verifyIdentity(pages: WebsitePage[], subject: ResearchSubject) {
 }
 
 export async function collectResearchEvidence(subject: ResearchSubject, dependencies: {
-  resolve?: Resolve; read?: ReadPage; signal?: AbortSignal; landingPaths?: readonly string[];
+  resolve?: Resolve; read?: ReadPage; signal?: AbortSignal; landingPaths?: readonly string[]; captureRegistration?: boolean;
+  requireRegisteredName?: boolean;
 } = {}): Promise<EvidenceReport> {
   const registry = registryEvidence(subject);
   const registryWebsite = subject.registry.map(({ metadata_json }) =>
@@ -341,18 +355,24 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
         for (const page of results) if (page) fetched.set(page.url.href, page);
       }
 
+      const registryPaths = subject.registry.flatMap(({ metadata_json }) => {
+        const proof = (metadata_json as { webFirstProofUrl?: unknown } | undefined)?.webFirstProofUrl;
+        return typeof proof === 'string' && proof.startsWith(start.origin + '/') ? [new URL(proof).pathname] : [];
+      });
       const landing = sameWebsiteHost(origin, start)
-        ? [...new Set(dependencies.landingPaths?.filter(safeLandingPath))].slice(0, 5) : [];
+        ? [...new Set([...(dependencies.landingPaths ?? []), ...registryPaths].filter(safeLandingPath))].slice(0, 5) : [];
       const accessDenied = home.issue === 'http_unauthorized' || home.issue === 'http_forbidden';
       await fetchPaths(['/', ...(stopOrigin || home.issue === 'http_unauthorized' ? [] : landing)]);
-      let identity = verifyIdentity([...fetched.values()], subject);
+      const verify = () => verifyIdentity([...fetched.values()], subject, dependencies.requireRegisteredName);
+      let identity = verify();
       if (!identity?.conflict && !stopOrigin && !accessDenied) {
-        await fetchPaths(identityPaths.filter((path) => path !== '/' && !landing.includes(path)));
-        identity = verifyIdentity([...fetched.values()], subject);
+        const paths = dependencies.captureRegistration ? [...identityPaths, '/legal', '/privacy-policy', '/terms'] : identityPaths;
+        await fetchPaths(paths.filter((path) => path !== '/' && !landing.includes(path)));
+        identity = verify();
       }
       if (identity?.directors && !stopOrigin && !accessDenied) {
         await fetchPaths(deepPaths);
-        identity = verifyIdentity([...fetched.values()], subject);
+        identity = verify();
       }
       if (identity?.directors) {
         contacts = { verifiedWebsite: origin.origin,
@@ -381,8 +401,12 @@ export async function collectResearchEvidence(subject: ResearchSubject, dependen
       if (issue === 'dns_not_found') websiteCheck = 'no_candidates';
     }
   }
+  const registrationEvidence = dependencies.captureRegistration ? [...fetched.values()].flatMap((page) =>
+    [...new Set(labeledNumbers(visibleIdentity(page)))].filter((number) => /\d/.test(number)).map((number) => ({
+      number, source: page.url.origin + page.url.pathname,
+    }))) : undefined;
   return { coverage: pages.length ? (registry.length ? 'website_and_registry' : 'website_only') :
     (registry.length ? 'registry_only' : 'none'), sources: [...registry, ...pages],
     ...(websiteCheck && { websiteCheck }), ...(checkedOrigin && { checkedOrigin }),
-    ...(Object.keys(fetchIssues).length && { fetchIssues }), ...contacts };
+    ...(Object.keys(fetchIssues).length && { fetchIssues }), ...(registrationEvidence && { registrationEvidence }), ...contacts };
 }

@@ -71,10 +71,11 @@ async function main(): Promise<void> {
     const discovery = async (client: Rpc, automatic: boolean) => {
       const key = process.env.COMPANIES_HOUSE_API_KEY?.trim();
       if (!key) throw new WorkerConfigurationError('Configure COMPANIES_HOUSE_API_KEY');
-      const result = await runLiveDiscovery(workspace.data, key, { rpc: client });
+      const options = { rpc: client, tavilyKey: process.env.TAVILY_API_KEY?.trim() };
+      const result = await runLiveDiscovery(workspace.data, key, options);
       if (!automatic || result.state !== 'idle') return result;
       const seed = await client('seed_scheduled_discovery', { scope_id: workspace.data });
-      return seed.state === 'queued' ? runLiveDiscovery(workspace.data, key, { rpc: client }) : seed;
+      return seed.state === 'queued' ? runLiveDiscovery(workspace.data, key, options) : seed;
     };
     if (task === 'scheduler') {
       const stop = new AbortController();
